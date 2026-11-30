@@ -1,6 +1,8 @@
 # LowPan Shells (2026-11-29): o seletor de arquivos do próprio Nautilus (>= 49 exporta
 # org.freedesktop.impl.portal.FileChooser em /org/freedesktop/portal/desktop no nome org.gnome.Nautilus).
+# Desde 2026-11-30 pelo intermediário system/lowpan-seletor-nautilus (org.lowpan.SeletorNautilus): com o Nautilus direto,
+# o portal e o Nautilus esperavam um pelo outro ao subir (25 s em todo login; 50 s de tela preta no 1º, VM Fedora).
 # Não vai para /usr/share: o system/lowpan-portal-seletor o põe na pasta de portais do LowPan só na sessão LowPan.
 [portal]
-DBusName=org.gnome.Nautilus
+DBusName=org.lowpan.SeletorNautilus
 Interfaces=org.freedesktop.impl.portal.FileChooser;

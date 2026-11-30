@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+# LowPan Shells — intermediário do seletor de arquivos do Nautilus no portal (2026-11-30).
+#
+# O xdg-desktop-portal, ao subir, cria o proxy de cada implementação e lê as propriedades dela (isso ativa o serviço)
+# antes de ficar pronto. Com o Nautilus direto como implementação (DBusName=org.gnome.Nautilus), o portal ativava o
+# Nautilus e esperava; o Nautilus, ao iniciar, cria o proxy de Settings da libadwaita (síncrono, e o próprio Nautilus
+# apaga o ADW_DISABLE_PORTAL), que espera o portal ficar pronto → um esperava o outro: 25 s de portal parado em todo
+# login da sessão LowPan, e no 1º login depois de instalar o systemd matava o portal (45 s) com todo app Qt (o shell
+# também) travado no registro no portal — 50 s de tela preta na VM Fedora.
+#
+# Este serviço é a implementação que o portal enxerga (system/nautilus/portal/lowpan-nautilus.portal): responde na hora
+# (sem propriedades, como o Nautilus) e só fala com o Nautilus quando um app pede um seletor — aí o portal já está
+# pronto. Repassa OpenFile/SaveFile/SaveFiles e o Close do pedido (org.freedesktop.impl.portal.Request no caminho
+# "handle"). O Nautilus não confere quem chama. Ativado pelo D-Bus (~/.local/share/dbus-1/services, gerado pelo
+# system/lowpan-nautilus-tema); fica no ar enquanto a sessão durar (só o GLib, poucos MB).
+import sys
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+NOME = "org.lowpan.SeletorNautilus"
+NAUTILUS = "org.gnome.Nautilus"
+CAMINHO = "/org/freedesktop/portal/desktop"
+IFACE = "org.freedesktop.impl.portal.FileChooser"
+REQUEST = "org.freedesktop.impl.portal.Request"
+
+_METODO = """
+    <method name="{0}">
+      <arg type="o" name="handle" direction="in"/>
+      <arg type="s" name="app_id" direction="in"/>
+      <arg type="s" name="parent_window" direction="in"/>
+      <arg type="s" name="title" direction="in"/>
+      <arg type="a{{sv}}" name="options" direction="in"/>
+      <arg type="u" name="response" direction="out"/>
+      <arg type="a{{sv}}" name="results" direction="out"/>
+    </method>"""
+XML = f"""<node>
+  <interface name="{IFACE}">{_METODO.format("OpenFile")}{_METODO.format("SaveFile")}{_METODO.format("SaveFiles")}
+  </interface>
+  <interface name="{REQUEST}">
+    <method name="Close"/>
+  </interface>
+</node>"""
+INFO = Gio.DBusNodeInfo.new_for_xml(XML)
+I_SELETOR = INFO.lookup_interface(IFACE)
+I_REQUEST = INFO.lookup_interface(REQUEST)
+
+def _log(msg):
+    print(f"lowpan-seletor-nautilus: {msg}", file=sys.stderr, flush=True)
+
+
+def _close(conn, _sender, caminho, _iface, metodo, _params, inv):
+    """Close do pedido: repassa ao Nautilus (ele fecha a janela do seletor) e responde ao portal."""
+    def feito(c, res):
+        try:
+            c.call_finish(res)
+        except GLib.Error as e:
+            _log(f"Close {caminho}: {e.message}")
+        inv.return_value(None)
+
+    conn.call(NAUTILUS, caminho, REQUEST, "Close", None, None, Gio.DBusCallFlags.NONE, -1, None, feito)
+
+
+def _seletor(conn, _sender, _caminho, _iface, metodo, params, inv):
+    handle = params.unpack()[0]
+    try:
+        reg = conn.register_object(handle, I_REQUEST, _close, None, None)
+    except GLib.Error as e:  # caminho já registrado (não deveria): segue sem o Close
+        _log(f"{metodo}: handle {handle}: {e.message}")
+        reg = 0
+
+    def feito(c, res):
+        if reg:
+            c.unregister_object(reg)
+        try:
+            inv.return_value(c.call_finish(res))
+        except GLib.Error as e:
+            _log(f"{metodo}: {e.message}")
+            inv.return_gerror(e)
+
+    # sem tempo-limite: o seletor fica aberto enquanto a pessoa escolhe
+    conn.call(NAUTILUS, CAMINHO, IFACE, metodo, params, GLib.VariantType.new("(ua{sv})"),
+              Gio.DBusCallFlags.NONE, GLib.MAXINT, None, feito)
+
+
+def _no_barramento(conn, _nome):
+    conn.register_object(CAMINHO, I_SELETOR, _seletor, None, None)
+
+
+def _perdeu(_conn, _nome):
+    _log("nome perdido ou sem barramento; saindo")
+    laco.quit()
+
+
+laco = GLib.MainLoop()
+Gio.bus_own_name(Gio.BusType.SESSION, NOME, Gio.BusNameOwnerFlags.NONE, _no_barramento, None, _perdeu)
+laco.run()
