@@ -8,3 +8,16 @@ CUSTOMIZER:
 Vince Liuice <vinceliuice@hotmail.com> : https://github.com/vinceliuice/McMojave-circle
 
 ------------------------ MCMOJAVE ICON THEME ------------------------
+
+------------------------ MAGNA DARK ICONS ------------------------
+
+Parte dos ícones (pastas, em places/scalable-magna/) vem do Magna-Dark-Icons.
+Some icons (folders, in places/scalable-magna/) come from Magna-Dark-Icons.
+
+AUTHOR:
+L4ki (l4k1 on the KDE Store) : https://github.com/L4ki/Magna-Plasma-Themes
+License: GPL-3.0
+
+------------------------ MAGNA DARK ICONS ------------------------
+
+LowPan Shells: icons-lowpan = McMojave-circle (base) + Magna-Dark-Icons, mixed and adjusted for LowPan.
