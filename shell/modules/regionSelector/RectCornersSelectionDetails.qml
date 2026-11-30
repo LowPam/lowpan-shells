@@ -13,6 +13,8 @@ Item {
     required property color color
     required property color overlayColor
     property bool showAimLines: Config.options?.regionSelector?.rect?.showAimLines ?? true
+    // LowPan Shells: recorte em ajuste (alças nos cantos e lados; as linhas de mira somem)
+    property bool adjusting: false
 
     // Overlay to darken screen
     // Base dark overlay around region
@@ -60,12 +62,29 @@ Item {
             margins: 8
         }
         color: root.color
-        text: `${Math.round(root.regionWidth)} x ${Math.round(root.regionHeight)}`
+        text: `${Math.round(root.regionWidth)} × ${Math.round(root.regionHeight)}`
+    }
+
+    // Alças (ajuste antes de capturar)
+    Repeater {
+        model: root.adjusting ? [[0, 0], [0.5, 0], [1, 0], [0, 0.5], [1, 0.5], [0, 1], [0.5, 1], [1, 1]] : []
+        delegate: Rectangle {
+            required property var modelData
+            z: 3
+            width: 10
+            height: 10
+            radius: 5
+            x: root.regionX + root.regionWidth * modelData[0] - width / 2
+            y: root.regionY + root.regionHeight * modelData[1] - height / 2
+            color: root.color
+            border.color: root.overlayColor
+            border.width: 1
+        }
     }
 
     // Coord lines
     Rectangle { // Vertical
-        visible: root.showAimLines
+        visible: root.showAimLines && !root.adjusting
         opacity: 0.2
         z: 2
         x: root.mouseX
@@ -77,7 +96,7 @@ Item {
         color: root.color
     }
     Rectangle { // Horizontal
-        visible: root.showAimLines
+        visible: root.showAimLines && !root.adjusting
         opacity: 0.2
         z: 2
         y: root.mouseY

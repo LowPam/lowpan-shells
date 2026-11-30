@@ -105,7 +105,10 @@ def salvar(st):
 def nosso_instalado():
     if os.environ.get("LOWPAN_CANTOS_TESTE") == "1":   # testes numa HOME falsa
         return True
-    return subprocess.run(["pacman", "-Q", "lowpan-kwin-rounded-corners"], capture_output=True).returncode == 0
+    # pela camada de distro (install/distro: pacman no Arch, rpm no Fedora; §23 F1)
+    comum = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "install", "distro", "comum.sh")
+    return subprocess.run(["bash", "-c", '. "$1" && pkg_tem lowpan-kwin-rounded-corners', "-", comum],
+                          capture_output=True).returncode == 0
 
 
 def aplicar(par):

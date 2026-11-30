@@ -1336,6 +1336,7 @@ class KWinDriver {
         this.bindEvents();
         this.bindShortcut();
         FloatMemory.load();
+        LpTelas.carregar();
         const clients = this.workspace.stackingOrder;
         for (let i = 0; i < clients.length; i++) {
             this.addWindow(clients[i]);
@@ -1713,6 +1714,7 @@ class KWinDriver {
     bindEvents() {
         this.connect(this.workspace.screensChanged, () => {
             LOG === null || LOG === void 0 ? void 0 : LOG.send(LogModules.screensChanged, "eventFired");
+            LpTelas.carregar();
             this.control.onSurfaceUpdate(this);
         });
         this.connect(this.workspace.virtualScreenGeometryChanged, () => {
@@ -2098,7 +2100,23 @@ class KWinWindow {
             this.isIgnoredByConfig);
     }
     get lpFloatApp() {
-        return KWinWindow.lpInList(KWINCONFIG.floatingClass, this.window);
+        if (!KWinWindow.lpInList(KWINCONFIG.floatingClass, this.window))
+            return false;
+        if (KWinWindow.lpTituloSeletor(this.window))
+            return true;
+        return !(LpTelas.soTelaGrande(this.window) && LpTelas.pequena(this.window));
+    }
+    static lpTituloSeletor(window) {
+        let raw = "Salvar captura,Save screenshot";
+        try {
+            raw = String(KWIN.readConfig("lpTitulosSeletor", raw));
+        }
+        catch (e) {
+            return false;
+        }
+        const titulo = String(window.caption || "");
+        const lista = raw.split(",").map((t) => t.trim()).filter((t) => t !== "");
+        return titulo !== "" && matchWords(titulo, lista) >= 0;
     }
     static lpInList(list, window) {
         return (KWinWindow.isContain(list, String(window.resourceClass || "")) ||
@@ -2106,7 +2124,10 @@ class KWinWindow {
     }
     get lpRememberFloat() {
         const w = this.window;
+        const titulo = String(w.caption || "").trim();
+        const semTitulo = titulo === "" || titulo === String(w.resourceClass || "") || titulo === String(w.desktopFileName || "");
         return (this.lpFloatApp &&
+            !semTitulo &&
             !w.modal &&
             !w.transient &&
             w.resizeable &&
@@ -2275,6 +2296,80 @@ class KWinWindow {
         return new Rect(geometry.x, geometry.y, width, height);
     }
 }
+class LpTelas {
+    static carregar() {
+        if (!LOWPAN_ROOT)
+            return;
+        try {
+            const c = Qt.createQmlObject('import org.kde.kwin; DBusCall { service: "org.kde.KWin"; path: "/KWin"; dbusInterface: "org.kde.KWin"; method: "supportInformation" }', LOWPAN_ROOT);
+            c.finished.connect((ret) => {
+                try {
+                    LpTelas.polegadas = LpTelas.ler(String(ret[0]));
+                    lpDebug("telas: " + JSON.stringify(LpTelas.polegadas));
+                }
+                finally {
+                    c.destroy();
+                }
+            });
+            c.failed.connect(() => {
+                lpDebug("telas: supportInformation falhou");
+                c.destroy();
+            });
+            c.call();
+        }
+        catch (e) {
+            lpDebug("telas: " + e);
+        }
+    }
+    static ler(texto) {
+        const r = {};
+        let nome = "";
+        for (const linha of texto.split("\n")) {
+            const n = /^Name:\s*(.+?)\s*$/.exec(linha);
+            if (n) {
+                nome = n[1];
+                continue;
+            }
+            const t = /^Physical size:\s*(\d+)x(\d+)\s*mm/.exec(linha);
+            if (t && nome) {
+                const w = Number(t[1]);
+                const h = Number(t[2]);
+                if (w > 0 && h > 0)
+                    r[nome] = Math.sqrt(w * w + h * h) / 25.4;
+                nome = "";
+            }
+        }
+        return r;
+    }
+    static pequena(window) {
+        const out = window.output;
+        const nome = out && out.name ? String(out.name) : "";
+        const pol = LpTelas.polegadas[nome];
+        if (!pol)
+            return false;
+        let limite = 18;
+        try {
+            limite = Number(KWIN.readConfig("telaPequenaPolegadas", 18)) || 18;
+        }
+        catch (e) {
+        }
+        return pol < limite;
+    }
+    static soTelaGrande(window) {
+        let raw = "org.gnome.Nautilus";
+        try {
+            raw = String(KWIN.readConfig("floatingClassTelaPequena", "org.gnome.Nautilus"));
+        }
+        catch (e) {
+        }
+        const lista = raw
+            .split(",")
+            .map((p) => p.trim())
+            .filter((p) => p != "");
+        return KWinWindow.lpInList(lista, window);
+    }
+}
+LpTelas.polegadas = {};
 function debugWin(win) {
     var w_props = [
         { name: "caption", opt: win.caption },

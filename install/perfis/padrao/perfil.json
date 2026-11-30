@@ -1034,7 +1034,7 @@
   },
   "lowpan": {
     "allowAppTheming": false,
-    "captureTool": "spectacle",
+    "captureTool": "inir",
     "cornerColors": {
       "inactiveOuterOutline": "",
       "inactiveOuterOutline2": "",

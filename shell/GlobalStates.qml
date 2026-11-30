@@ -191,6 +191,48 @@ Singleton {
     property bool annotationEditorOpen: false
     property string annotationEditorPath: ""
     property string annotationEditorScreenName: ""
+    // LowPan Shells: editando uma captura já salva (pela prévia) → grava por cima dela em vez de criar outra
+    property string annotationEditorTarget: ""
+
+    // ── LowPan Shells: prévia flutuante depois da captura (2026-11-29) ─────────────────────────────────────────
+    // A captura roda aqui (sobrevive ao recortador fechar): o comando termina imprimindo o caminho salvo, e a
+    // prévia (regionSelector/CapturePreview.qml) aparece na tela da captura. Sem a prévia (desligada nas
+    // Configurações), o comando avisa por notificação como antes.
+    readonly property bool capturePreviewEnabled: Config.options?.regionSelector?.preview?.enable ?? true
+    // Com a prévia, a captura só vai para a área de transferência e para este temporário; Salvar/Salvar como da
+    // prévia a gravam de verdade (decisão do dono, 2026-11-29). Sem a prévia: salva direto em Screenshots.
+    readonly property string captureTempDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/lowpan-capturas"
+    function captureSaveDir(): string {
+        return capturePreviewEnabled ? captureTempDir : Directories.screenshotsPath
+    }
+    property string capturePreviewPath: ""
+    property string capturePreviewScreen: ""
+    property int capturePreviewSerial: 0
+    function showCapturePreview(path: string, screenName: string): void {
+        capturePreviewPath = path
+        capturePreviewScreen = screenName
+        capturePreviewSerial++
+    }
+    function runCapture(command: string, screenName: string): void {
+        if (captureProc.running) {
+            Quickshell.execDetached(["/usr/bin/bash", "-c", command])
+            return
+        }
+        captureProc.screenName = screenName
+        captureProc.command = ["/usr/bin/bash", "-c", command]
+        captureProc.running = true
+    }
+    Process {
+        id: captureProc
+        property string screenName: ""
+        stdout: StdioCollector { id: captureOut }
+        onExited: (code) => {
+            const linhas = (captureOut.text ?? "").trim().split("\n")
+            const caminho = linhas[linhas.length - 1] ?? ""
+            if (code === 0 && caminho.startsWith("/"))
+                root.showCapturePreview(caminho, captureProc.screenName)
+        }
+    }
     property bool screenLocked: false
     property bool screenLockContainsCharacters: false
     property bool screenUnlockFailed: false

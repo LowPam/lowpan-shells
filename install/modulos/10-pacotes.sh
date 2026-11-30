@@ -15,16 +15,16 @@ _atuin_fora=""
 for _a in "$HOME/.atuin/bin/atuin" "$HOME/.cargo/bin/atuin" "$HOME/.local/bin/atuin"; do
     if [[ -x "$_a" ]]; then _atuin_fora="$_a"; break; fi
 done
-if [[ -n "$_atuin_fora" ]] && ! pacman -Q atuin >/dev/null 2>&1; then
+if [[ -n "$_atuin_fora" ]] && ! pkg_tem atuin; then
     _q=(); for _x in "${_p[@]}"; do [[ "$_x" == atuin ]] || _q+=("$_x"); done; _p=("${_q[@]}")
-    st_pula "atuin: $(t "already installed outside pacman" "já instalado fora do pacman") (${_atuin_fora/#$HOME/\~}) — $(t "keeping yours" "mantido o seu")"
+    st_pula "atuin: $(t "already installed outside $(pkg_gerenciador)" "já instalado fora do $(pkg_gerenciador)") (${_atuin_fora/#$HOME/\~}) — $(t "keeping yours" "mantido o seu")"
 fi
 a_pacotes "$(t "core" "núcleo")" "${_p[@]}"
 if [[ "$CAPTURA" == inir ]]; then
     mapfile -t _p < <(pacotes_de captura)
     # os dados do OCR já vão no núcleo (_ocr); aqui só tira o tesseract-data-por fixo da lista quando o sistema não é pt
     case "${LANG:-}" in pt*) ;; *) _p=("${_p[@]/tesseract-data-por}") ;; esac
-    a_pacotes "$(t "capture (iNiR)" "captura (iNiR)")" ${_p[@]}
+    a_pacotes "$(t "capture" "captura")" ${_p[@]}
 fi
 [[ "$LOGIN" == iris ]] && { mapfile -t _p < <(pacotes_de login-iris); a_pacotes "$(t "login screen" "tela de login")" "${_p[@]}"; }
 [[ "$MAGICLAMP" == sim ]] && { mapfile -t _p < <(pacotes_de magic-lamp); a_pacotes "magic lamp (build)" "${_p[@]}"; }
@@ -34,13 +34,12 @@ mapfile -t _p < <(grep -v '^\s*#' "$PROJETO/install/pacotes-aur.txt" | awk 'NF {
 # Corners que a pessoa já tiver (pacote do AUR ou instalado à mão; o notebook do dono tinha um feito com make install):
 # o LowPan usa o nosso, o Plasma o dela (lowpan-cantos-ambiente, no 40-kwin). O lowpan-efeitos-kwin recompila daqui quando
 # o KWin atualiza. Falhar aqui não para a instalação.
-if [[ "$SEM_SISTEMA" == 1 ]] && ! pacman -Q lowpan-kwin-rounded-corners >/dev/null 2>&1; then
+if [[ "$SEM_SISTEMA" == 1 ]] && ! pkg_tem lowpan-kwin-rounded-corners; then
     st_pula "$(t "window corners effect (build)" "efeito de cantos arredondados (compilar)") (--sem-sistema)"
 else
-    # o a_cmd só conta o sudo pelo texto do comando ("makepkg -si"); aqui ele está dentro da função
-    if [[ "$MODO" == plano ]] && ! pacman -Q lowpan-kwin-rounded-corners >/dev/null 2>&1; then N_SUDO=$((N_SUDO + 1)); fi
     a_cmd "$(t "window corners effect for LowPan (our Rounded Corners, built from the project recipe)" "efeito de cantos arredondados do LowPan (nosso Rounded Corners, compilado da receita do projeto)")" \
-        "pacman -Q lowpan-kwin-rounded-corners" \
-        "compilar_pacote '$PROJETO/extras/lowpan-kwin-rounded-corners'" \
+        "pkg_tem lowpan-kwin-rounded-corners" \
+        "pkg_compilar '$PROJETO/extras/lowpan-kwin-rounded-corners'" \
         "pacote_para_remover lowpan-kwin-rounded-corners"
 fi
+pkg_passos_extra   # o que é só da distro (Fedora: link qdbus6)

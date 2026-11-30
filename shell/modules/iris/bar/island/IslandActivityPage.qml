@@ -159,14 +159,18 @@ ColumnLayout {
         }
     }
 
+    // Modelo = quantidade, não a lista: o LiveActivities troca a lista inteira a cada atualização (4×/s nas tarefas
+    // do LowPan) e, com a lista como modelo, o Repeater refazia as linhas — a barra renascia do zero e "pulsava" e os
+    // botões piscavam (2026-11-29). Assim as linhas ficam e só os valores mudam.
     Repeater {
-        model: LiveActivities.active
+        model: LiveActivities.active.length
         ColumnLayout {
             id: taskEntry
-            required property var modelData
             required property int index
+            readonly property var modelData: LiveActivities.active[taskEntry.index] ?? ({})
             readonly property color tint: IrisStyle.identityColor(String(taskEntry.modelData.tint ?? "lavender"))
             readonly property real progress: Number(taskEntry.modelData.progress ?? -1)
+            readonly property bool lowpan: taskEntry.modelData.lowpan === true
             Layout.fillWidth: true
             spacing: 12 * IrisStyle.density
             Rectangle {
@@ -213,27 +217,74 @@ ColumnLayout {
                     }
                     IrisText {
                         Layout.fillWidth: true
-                        text: String(taskEntry.modelData.detail ?? "").length > 0 ? String(taskEntry.modelData.detail)
-                            : taskEntry.progress < 0 ? Translation.tr("Working") : Translation.tr("In progress")
+                        // LowPan: a porcentagem vai no começo do detalhe (o número grande cortava o título)
+                        text: (taskEntry.lowpan && taskEntry.progress >= 0 && !taskEntry.modelData.ended
+                                ? Math.round(taskEntry.progress * 100) + "% · " : "")
+                            + (String(taskEntry.modelData.detail ?? "").length > 0 ? String(taskEntry.modelData.detail)
+                            : taskEntry.progress < 0 ? Translation.tr("Working") : Translation.tr("In progress"))
                         role: IrisText.Meta
                         elide: Text.ElideRight
                     }
                 }
                 IrisNumber {
-                    visible: taskEntry.progress >= 0
+                    visible: taskEntry.progress >= 0 && !taskEntry.lowpan
                     text: Math.round(taskEntry.progress * 100) + "%"
                     color: taskEntry.tint
                     pixelSize: 28 * IrisStyle.typeScale
                     weight: Font.Bold
                     letterSpacing: -1
                 }
+                // LowPan (2026-11-29): tarefas do lowpan-tarefas (cópias, compactação) com pausar/continuar e cancelar
                 GlyphButton {
+                    visible: taskEntry.lowpan && taskEntry.modelData.podePausar === true
+                    glyph: taskEntry.modelData.pausado ? "play_arrow" : "pause"
+                    colBackground: IrisStyle.tintFill(taskEntry.tint)
+                    colBackgroundHover: IrisStyle.fillHover
+                    glyphColor: taskEntry.tint
+                    glyphSize: 18 * IrisStyle.density
+                    Accessible.name: taskEntry.modelData.pausado ? Translation.tr("Resume") : Translation.tr("Pause")
+                    onClicked: LowPanTarefas.acao(taskEntry.modelData.pausado ? "continuar" : "pausar",
+                        String(taskEntry.modelData.tarefaId))
+                }
+                GlyphButton {
+                    visible: taskEntry.lowpan && taskEntry.modelData.podeCancelar === true
+                    glyph: "stop"
+                    danger: true
+                    colBackground: IrisStyle.fill
+                    colBackgroundHover: IrisStyle.fillHover
+                    glyphSize: 18 * IrisStyle.density
+                    Accessible.name: Translation.tr("Cancel")
+                    onClicked: LowPanTarefas.acao("cancelar", String(taskEntry.modelData.tarefaId))
+                }
+                GlyphButton {
+                    visible: !taskEntry.lowpan || !(taskEntry.modelData.podeCancelar === true)
                     glyph: "close"
                     colBackground: IrisStyle.fill
                     colBackgroundHover: IrisStyle.fillHover
                     glyphSize: 18 * IrisStyle.density
                     Accessible.name: Translation.tr("Dismiss")
-                    onClicked: LiveActivities.dismiss(String(taskEntry.modelData.id))
+                    onClicked: {
+                        if (taskEntry.lowpan) LowPanTarefas.acao("dispensar", String(taskEntry.modelData.tarefaId))
+                        LiveActivities.dismiss(String(taskEntry.modelData.id))
+                    }
+                }
+            }
+            // barra horizontal (LowPan): o andamento inteiro de relance, além do anel
+            Rectangle {
+                Layout.fillWidth: true
+                visible: taskEntry.lowpan && taskEntry.progress >= 0
+                implicitHeight: 6 * IrisStyle.density
+                radius: height / 2
+                color: IrisStyle.tintFill(taskEntry.tint)
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: parent.width * Math.max(0, Math.min(1, taskEntry.progress))
+                    radius: parent.radius
+                    color: taskEntry.tint
+                    opacity: taskEntry.modelData.pausado ? 0.45 : 1
+                    Behavior on width { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
                 }
             }
         }

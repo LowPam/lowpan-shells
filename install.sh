@@ -9,14 +9,14 @@
 #   ./install.sh verificar    o plano + saúde (shell, efeitos carregados, efeitos do AUR, fontes, Mesa); só lê
 #   ./install.sh atualizar    git pull (se houver remoto) + instalar só o que mudou ou falta
 #
-# Opções: --sem-sistema  testes numa HOME falsa: não chama pacman/sudo/systemctl/KWin/kglobalaccel
+# Opções: --sem-sistema  testes numa HOME falsa: não chama o gerenciador de pacotes/sudo/systemctl/KWin/kglobalaccel
 #         --perguntar    refaz as perguntas mesmo com respostas gravadas
 #         --sim          não pede OK (usa as respostas gravadas ou os padrões)
 #         --modulo NN    só os módulos cujo nome começa com NN (ex.: --modulo 40)
 #         --limpar       (sem efeito desde 2026-11-22: o desinstalar sempre apaga os dados do shell)
 #         --detalhes     mostra cada item "já está" (senão cada seção resume "✓ N itens em dia")
 #         --raiz-sistema DIR  (com --sem-sistema) tela de login e Kvantum rodam com --raiz DIR, sem sudo, e os
-#                        pacotes só são resolvidos (pacman --print): testa os blocos de root sem tocar no sistema
+#                        pacotes só são resolvidos (pkg_simular): testa os blocos de root sem tocar no sistema
 set -euo pipefail
 
 PROJETO="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
@@ -58,14 +58,16 @@ padroes() {   # o padrão de cada pergunta = o que já existe (rodar de novo nã
     # o perfil "pessoal" é do dono (fora do público); sem ele, o "padrao" grava os padrões curados do LowPan + o papel de
     # parede do Plasma (2026-11-23: sem perfil nenhum, o shell criava o config.json pelo esquema do Config.qml)
     if [[ -d "$PROJETO/install/perfis/pessoal" ]]; then resposta PERFIL pessoal; else resposta PERFIL padrao; fi
-    local c; c="$(valor_cfg lowpan.captureTool)"; resposta CAPTURA "${c:-spectacle}"
+    # captura (2026-11-29, decisão do dono): sem pergunta; o capturador do LowPan na sessão LowPan (o Plasma fica com o
+    # Spectacle pelo lowpan-captura-sessao.service); quem quiser o Spectacle troca em Configurações › Capturas
+    local c; c="$(valor_cfg lowpan.captureTool)"; resposta CAPTURA "${c:-inir}"
     local tl; tl="$(valor_cfg lowpan.tiling)"; [[ "$tl" == false ]] && resposta TILING nao || resposta TILING sim
     # tela de login: a do LowPan (decisão de 2026-11-20 para o notebook); quem quiser o SDDM etc. responde "manter"
     resposta LOGIN iris
     # sem pergunta (2026-11-21): Kvantum instalado → esconder os Kv*; brilho sem ddcutil só em desktop (num notebook o
     # brilho é do painel interno, e o ddcutil só serve a monitor externo); Waydroid não é configurado na instalação
-    pacman -Q kvantum >/dev/null 2>&1 && resposta KVANTUM sim || resposta KVANTUM nao
-    pacman -Q kwin-effects-yet-another-magic-lamp-reloaded-git >/dev/null 2>&1 && resposta MAGICLAMP sim || resposta MAGICLAMP nao
+    pkg_tem kvantum && resposta KVANTUM sim || resposta KVANTUM nao
+    pkg_tem kwin-effects-yet-another-magic-lamp-reloaded-git && resposta MAGICLAMP sim || resposta MAGICLAMP nao
     resposta WAYDROID nao
     if [[ -f "$CFG/environment.d/90-no-ddcutil.conf" ]] || ! ls /sys/class/power_supply/BAT* >/dev/null 2>&1; then
         resposta DDCUTIL sim; else resposta DDCUTIL nao; fi
@@ -84,9 +86,6 @@ seguir_estado_atual() {
 perguntas() {
     titulo "$(t "Questions" "Perguntas")"
     printf '  %s%s%s\n' "$C_DICA" "$(t "Enter keeps the default (●). Nothing changes until you confirm the plan." "Enter fica com o padrão (●). Nada muda até você confirmar o plano.")" "$C_0" >&2
-    perguntar_opcao CAPTURA "$(t "Screenshot and recording tool" "Ferramenta de captura de tela e gravação")" \
-        "inir|$(t "LowPan Shells (snip, read text, search, record; takes Print/Meta+Shift+S)" "a do LowPan Shells (recorte, ler texto, pesquisar, gravar; fica com Print/Meta+Shift+S)")" \
-        "spectacle|$(t "KDE's Spectacle (nothing changes)" "o Spectacle do KDE (nada muda)")"
     perguntar_sn TILING "$(t "Turn on LowPan Tiling (Niri-style columns)?" "Ligar o LowPan Tiling (colunas no estilo do Niri)?")" \
         "$(t "Takes effect on the next login; can be turned off in Settings › Windows › Tiling." "Vale no próximo login; dá para desligar em Configurações › Janelas › Tiling.")"
     local dm; dm="$(readlink /etc/systemd/system/display-manager.service 2>/dev/null || true)"; dm="${dm##*/}"; dm="${dm%.service}"
@@ -146,7 +145,7 @@ resumo() {
             "$(_cont "$C_AVISO" ! "$N_AVISO" "$(t "notes" "avisos")")" "$sep" "$(_cont "$C_ERRO" ✗ "$N_ERRO" "$(t "errors" "erros")")"
         [[ -f "$RESPOSTAS" ]] && _linha_info "$(t "answers" "respostas")" "$(curto "$RESPOSTAS")" \
             || _linha_info "$(t "answers" "respostas")" "$(t "defaults (nothing saved yet)" "padrões (nada gravado ainda)")"
-        _linha_info "" "$(for v in "${VARS[@]}"; do printf '%s%s%s=%s ' "$C_DICA" "${v,,}" "$C_0" "${!v:-—}"; done)"
+        _linha_info "" "$(for v in "${VARS[@]}"; do printf '%s%s%s=%s ' "$C_DICA" "${v,,}" "$C_0" "$(valor_exibido "$v")"; done)"
     else
         printf '  %s%s%s%s%s%s%s\n' "$(_cont "$C_OK" ✓ "$N_FEITO" "$(t "done" "feitos")")" "$sep" \
             "$(_cont "$C_PULA" ✓ "$N_OK" "$(t "already in place" "já estavam")")" "$sep" "$(_cont "$C_PULA" – "$N_PULA" "$(t "skipped" "pulados")")" "$sep" \
@@ -170,10 +169,19 @@ resumo() {
 # mandava o terminal fechar antes de o shell redesenhar o prompt, e o kitty perguntava "Are you sure… It is running:
 # /usr/bin/zsh" (notebook, 2026-11-22) — parecia que algo ainda rodava. $1 = logout | logoutAndReboot
 fim_de_sessao() {
-    local alt
+    local alt qd
     if [[ "$1" == logout ]]; then alt="loginctl terminate-session '${XDG_SESSION_ID:-}'"; else alt="systemctl reboot"; fi
     echo "  $(t "in 2 seconds…" "em 2 segundos…")"
-    setsid -f sh -c "sleep 2; qdbus6 org.kde.Shutdown /Shutdown org.kde.Shutdown.$1 >/dev/null 2>&1 || $alt >/dev/null 2>&1" \
+    # Sessão que deixou de estar ativa (Fedora, 2026-11-29: o dnf PARA o greetd.service ao remover o pacote e a sessão
+    # aberta por ele fica "closing"): o polkit trata como sessão alheia e pede senha de administrador para reiniciar.
+    # Reinicia pelo sudo, que já está autenticado neste ponto, agendado para daqui a 2 s.
+    if [[ "$1" == logoutAndReboot && -n "${XDG_SESSION_ID:-}" ]] \
+        && [[ "$(loginctl show-session "$XDG_SESSION_ID" -p State --value 2>/dev/null)" != active ]]; then
+        sudo systemd-run --quiet --on-active=2 --unit="lowpan-reiniciar-$$" systemctl reboot && return 0
+    fi
+    # qdbus6 é o nosso link no Fedora (apagado pelo desinstalar antes daqui): cai no nome original
+    qd=$(command -v qdbus6 || command -v qdbus-qt6 || echo qdbus6)
+    setsid -f sh -c "sleep 2; $qd org.kde.Shutdown /Shutdown org.kde.Shutdown.$1 >/dev/null 2>&1 || $alt >/dev/null 2>&1" \
         </dev/null >/dev/null 2>&1 \
         || st_erro "$(t "could not log out/restart: do it from the menu" "não consegui sair/reiniciar: faça pelo menu")"
 }

@@ -5,6 +5,7 @@ import qs.modules.common.functions
 import qs.modules.common.widgets
 import qs.modules.iris.regionSelector as IrisRegion
 import qs.modules.iris.style
+import qs.modules.iris.components
 import qs.services
 import QtQuick
 import QtQuick.Controls
@@ -266,6 +267,82 @@ PanelWindow {
     property real regionX: Math.min(dragStartX, draggingX)
     property real regionY: Math.min(dragStartY, draggingY)
 
+    // ── LowPan Shells: ajustar o recorte antes de capturar (2026-11-29) ─────────────────────────────────────────
+    // Soltar o mouse (retângulo) não captura mais na hora: a região fica com alças para redimensionar, arrastar por
+    // dentro move, setas ajustam (Shift = 10 px; Ctrl redimensiona); Enter, duplo clique ou o ✓ capturam; clicar
+    // fora recomeça. Configurações › Capturas › "Ajustar antes de capturar" desliga (volta a soltar = capturar).
+    readonly property bool adjustEnabled: Config.options?.regionSelector?.adjustBeforeCapture ?? true
+    property bool adjusting: false
+    property string adjustGrip: ""   // "", "move", "n", "s", "e", "w", "nw", "ne", "sw", "se"
+    property var adjustStart: null
+    readonly property real gripReach: 10
+
+    function freezeRegion() {
+        const x = root.regionX, y = root.regionY, w = root.regionWidth, h = root.regionHeight;
+        root.regionX = x; root.regionY = y; root.regionWidth = w; root.regionHeight = h;
+        root.adjusting = true;
+    }
+    function startNewSelection() {
+        root.adjusting = false;
+        root.adjustGrip = "";
+        root.regionWidth = Qt.binding(() => Math.abs(root.draggingX - root.dragStartX));
+        root.regionHeight = Qt.binding(() => Math.abs(root.draggingY - root.dragStartY));
+        root.regionX = Qt.binding(() => Math.min(root.dragStartX, root.draggingX));
+        root.regionY = Qt.binding(() => Math.min(root.dragStartY, root.draggingY));
+    }
+    function gripAt(x, y) {
+        const m = root.gripReach;
+        const l = root.regionX, t = root.regionY, r = l + root.regionWidth, b = t + root.regionHeight;
+        if (x < l - m || x > r + m || y < t - m || y > b + m) return "";
+        const v = Math.abs(y - t) <= m ? "n" : (Math.abs(y - b) <= m ? "s" : "");
+        const h = Math.abs(x - l) <= m ? "w" : (Math.abs(x - r) <= m ? "e" : "");
+        if (v || h) return v + h;
+        return "move";
+    }
+    function cursorForGrip(g) {
+        switch (g) {
+            case "n": case "s": return Qt.SizeVerCursor;
+            case "e": case "w": return Qt.SizeHorCursor;
+            case "nw": case "se": return Qt.SizeFDiagCursor;
+            case "ne": case "sw": return Qt.SizeBDiagCursor;
+            case "move": return root.adjustGrip === "move" ? Qt.ClosedHandCursor : Qt.OpenHandCursor;
+        }
+        return Qt.CrossCursor;
+    }
+    function setRegion(l, t, r, b) {
+        const minSize = 8;
+        const sw = root.screen.width, sh = root.screen.height;
+        l = Math.max(0, Math.min(l, sw - minSize)); t = Math.max(0, Math.min(t, sh - minSize));
+        r = Math.max(l + minSize, Math.min(r, sw)); b = Math.max(t + minSize, Math.min(b, sh));
+        root.regionX = l; root.regionY = t; root.regionWidth = r - l; root.regionHeight = b - t;
+    }
+    function dragGrip(mx, my) {
+        const s = root.adjustStart;
+        if (!s) return;
+        const dx = mx - s.x, dy = my - s.y;
+        let l = s.l, t = s.t, r = s.r, b = s.b;
+        if (root.adjustGrip === "move") {
+            const ddx = Math.max(-l, Math.min(dx, root.screen.width - r));
+            const ddy = Math.max(-t, Math.min(dy, root.screen.height - b));
+            l += ddx; r += ddx; t += ddy; b += ddy;
+        } else {
+            if (root.adjustGrip.includes("w")) l = Math.min(l + dx, r - 8);
+            if (root.adjustGrip.includes("e")) r = Math.max(r + dx, l + 8);
+            if (root.adjustGrip.includes("n")) t = Math.min(t + dy, b - 8);
+            if (root.adjustGrip.includes("s")) b = Math.max(b + dy, t + 8);
+        }
+        root.setRegion(l, t, r, b);
+    }
+    function nudge(dx, dy, resize) {
+        const l = root.regionX, t = root.regionY, r = l + root.regionWidth, b = t + root.regionHeight;
+        if (resize) root.setRegion(l, t, r + dx, b + dy);
+        else {
+            const ddx = Math.max(-l, Math.min(dx, root.screen.width - r));
+            const ddy = Math.max(-t, Math.min(dy, root.screen.height - b));
+            root.setRegion(l + ddx, t + ddy, r + ddx, b + ddy);
+        }
+    }
+
     Component.onCompleted: {
         root.screenshotReady = false
         screenshotProc.running = true
@@ -378,9 +455,16 @@ PanelWindow {
         const annotationCommand = `${(Config.options?.regionSelector?.annotation?.useSatty ?? false) ? "satty" : "swappy"} -f -`;
         const clipboardCopy = StringUtils.shellSingleQuoteEscape(Quickshell.shellPath("scripts/clipboard-copy.sh"));
         switch (root.action) {
-            case RegionSelection.SnipAction.Copy:
-                snipProc.command = ["/usr/bin/bash", "-c", `_dir='${screenshotSaveDir}' && mkdir -p "$_dir" && _ss="$_dir/$(date +'${StringUtils.shellSingleQuoteEscape(root.screenshotNameFormat)}').png" && ${cropToStdout} | tee "$_ss" | '${clipboardCopy}' && printf '%s' "$_ss" | '${clipboardCopy}' --primary && ${cleanup} && /usr/bin/notify-send "Screenshot copied" "${rw}x${rh} saved to $_ss" -a "Screenshot" -i camera-photo -t 3000`]
-                break;
+            case RegionSelection.SnipAction.Copy: {
+                // LowPan Shells: com a prévia ligada, o fim imprime o caminho e a prévia (GlobalStates) aparece
+                const fim = GlobalStates.capturePreviewEnabled
+                    ? `printf '%s\\n' "$_ss"`
+                    : `/usr/bin/notify-send "Screenshot copied" "${rw}x${rh} saved to $_ss" -a "Screenshot" -i camera-photo -t 3000`;
+                const comando = `_dir='${StringUtils.shellSingleQuoteEscape(GlobalStates.captureSaveDir())}' && mkdir -p "$_dir" && _ss="$_dir/$(date +'${StringUtils.shellSingleQuoteEscape(root.screenshotNameFormat)}').png" && ${cropToStdout} | tee "$_ss" | '${clipboardCopy}' && printf '%s' "$_ss" | '${clipboardCopy}' --primary && ${cleanup} && ${fim}`;
+                GlobalStates.runCapture(comando, root.screen.name);
+                root.dismiss();
+                return;
+            }
             case RegionSelection.SnipAction.Edit:
                 if (Config.options?.regionSelector?.annotation?.useNativeEditor ?? true) {
                     editCropProc.editFile = `${root.screenshotDir}/edit-${root.screen.name}.png`;
@@ -511,18 +595,41 @@ PanelWindow {
         Keys.onPressed: (event) => { // Esc to close
             if (event.key === Qt.Key_Escape) {
                 root.dismiss();
+            } else if (root.adjusting && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                root.snip();
+                event.accepted = true;
+            } else if (root.adjusting && [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down].includes(event.key)) {
+                const passo = (event.modifiers & Qt.ShiftModifier) ? 10 : 1;
+                const dx = event.key === Qt.Key_Left ? -passo : (event.key === Qt.Key_Right ? passo : 0);
+                const dy = event.key === Qt.Key_Up ? -passo : (event.key === Qt.Key_Down ? passo : 0);
+                root.nudge(dx, dy, (event.modifiers & Qt.ControlModifier) !== 0);
+                event.accepted = true;
             }
         }
 
         MouseArea {
             id: mouseArea
             anchors.fill: parent
-            cursorShape: Qt.CrossCursor
+            cursorShape: root.adjusting ? root.cursorForGrip(root.adjustGrip || root.gripAt(mouseX, mouseY)) : Qt.CrossCursor
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             hoverEnabled: true
 
+            onDoubleClicked: (mouse) => {
+                if (root.adjusting && root.gripAt(mouse.x, mouse.y) === "move") root.snip();
+            }
+
             // Controls
             onPressed: (mouse) => {
+                if (root.adjusting) {
+                    const g = root.gripAt(mouse.x, mouse.y);
+                    if (g && mouse.button === Qt.LeftButton) {
+                        root.adjustGrip = g;
+                        root.adjustStart = { x: mouse.x, y: mouse.y, l: root.regionX, t: root.regionY,
+                                             r: root.regionX + root.regionWidth, b: root.regionY + root.regionHeight };
+                        return;
+                    }
+                    root.startNewSelection(); // clicou fora: novo recorte
+                }
                 root.dragStartX = mouse.x;
                 root.dragStartY = mouse.y;
                 root.draggingX = mouse.x;
@@ -531,6 +638,12 @@ PanelWindow {
                 root.mouseButton = mouse.button;
             }
             onReleased: (mouse) => {
+                if (root.adjustGrip !== "") {
+                    root.adjustGrip = "";
+                    root.adjustStart = null;
+                    return;
+                }
+                root.dragging = false;
                 // Detect if it was a click -> Try to select targeted region
                 if (root.draggingX === root.dragStartX && root.draggingY === root.dragStartY) {
                     if (root.targetedRegionValid()) {
@@ -550,9 +663,22 @@ PanelWindow {
                     root.regionWidth = maxX - minX + padding * 2;
                     root.regionHeight = maxY - minY + padding * 2;
                 }
+                if (root.adjustEnabled && root.selectionMode === RegionSelection.SelectionMode.RectCorners
+                        && root.regionWidth > 2 && root.regionHeight > 2) {
+                    // botão direito no modo Captura = Editar (como no capturar direto)
+                    if (root.action === RegionSelection.SnipAction.Copy && root.mouseButton === Qt.RightButton)
+                        root.action = RegionSelection.SnipAction.Edit;
+                    root.freezeRegion();
+                    return;
+                }
                 root.snip();
             }
             onPositionChanged: (mouse) => {
+                if (root.adjustGrip !== "") {
+                    root.dragGrip(mouse.x, mouse.y);
+                    return;
+                }
+                if (root.adjusting) return;
                 root.updateTargetedRegion(mouse.x, mouse.y);
                 if (!root.dragging) return;
                 root.draggingX = mouse.x;
@@ -567,6 +693,7 @@ PanelWindow {
                 anchors.fill: parent
                 active: root.selectionMode === RegionSelection.SelectionMode.RectCorners
                 sourceComponent: RectCornersSelectionDetails {
+                    adjusting: root.adjusting
                     regionX: root.regionX
                     regionY: root.regionY
                     regionWidth: root.regionWidth
@@ -589,6 +716,82 @@ PanelWindow {
                 }
             }
 
+            // LowPan Shells: confirmar/cancelar o recorte em ajuste (abaixo dele; sem espaço, acima; senão por dentro)
+            IrisSurface {
+                id: adjustPill
+                z: 9000
+                visible: root.adjusting && root.adjustGrip === ""
+                raised: true
+                radius: height / 2
+                readonly property real d: IrisStyle.density
+                readonly property real gap: 12
+                readonly property real reservedBottom: regionSelectionControls.height + regionSelectionControls.restBottomMargin + 8
+                implicitWidth: pillRow.implicitWidth + Math.round(12 * d)
+                implicitHeight: Math.round(40 * d)
+                x: Math.max(8, Math.min(root.regionX + root.regionWidth / 2 - width / 2, root.screen.width - width - 8))
+                y: {
+                    const below = root.regionY + root.regionHeight + gap;
+                    if (below + height <= root.screen.height - reservedBottom) return below;
+                    const above = root.regionY - gap - height;
+                    if (above >= 8) return above;
+                    return root.regionY + root.regionHeight - height - gap;
+                }
+
+                component PillButton: MouseArea {
+                    id: pb
+                    property string icon
+                    property string label: ""
+                    property bool primary: false
+                    width: pbRow.implicitWidth + Math.round((label ? 22 : 14) * adjustPill.d)
+                    height: adjustPill.height - 8
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    Accessible.role: Accessible.Button
+                    Accessible.name: pb.label || pb.icon
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: height / 2
+                        color: pb.primary ? (pb.containsMouse ? IrisStyle.fillActive : IrisStyle.fillQuiet)
+                                          : (pb.containsMouse ? IrisStyle.fillQuiet : "transparent")
+                    }
+                    Row {
+                        id: pbRow
+                        anchors.centerIn: parent
+                        spacing: Math.round(6 * adjustPill.d)
+                        MaterialSymbol {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: pb.icon
+                            iconSize: Math.round(18 * adjustPill.d)
+                            color: pb.primary ? IrisStyle.text : IrisStyle.subtext
+                        }
+                        IrisText {
+                            visible: pb.label.length > 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: pb.label
+                            font.pixelSize: IrisStyle.typeLabel
+                            font.weight: Font.DemiBold
+                            color: IrisStyle.text
+                        }
+                    }
+                }
+
+                Row {
+                    id: pillRow
+                    anchors.centerIn: parent
+                    spacing: Math.round(4 * adjustPill.d)
+                    PillButton {
+                        icon: "check"
+                        label: root.isRecording ? Translation.tr("Record") : Translation.tr("Capture")
+                        primary: true
+                        onClicked: root.snip()
+                    }
+                    PillButton {
+                        icon: "close"
+                        onClicked: root.dismiss()
+                    }
+                }
+            }
+
             // Window regions
             Repeater {
                 model: ScriptModel {
@@ -599,9 +802,9 @@ PanelWindow {
                     required property var modelData
                     clientDimensions: modelData
                     showIcon: true
-                    targeted: !root.draggedAway && root.regionMatchesTarget(modelData)
+                    targeted: !root.draggedAway && !root.adjusting && root.regionMatchesTarget(modelData)
 
-                    opacity: root.draggedAway ? 0 : root.targetRegionOpacity
+                    opacity: (root.draggedAway || root.adjusting) ? 0 : root.targetRegionOpacity
                     borderColor: root.windowBorderColor
                     fillColor: targeted ? root.windowFillColor : "transparent"
                     text: `${modelData.class}`
@@ -637,9 +840,9 @@ PanelWindow {
                     z: 4
                     required property var modelData
                     clientDimensions: modelData
-                    targeted: !root.draggedAway && root.regionMatchesTarget(modelData)
+                    targeted: !root.draggedAway && !root.adjusting && root.regionMatchesTarget(modelData)
 
-                    opacity: root.draggedAway ? 0 : root.contentRegionOpacity
+                    opacity: (root.draggedAway || root.adjusting) ? 0 : root.contentRegionOpacity
                     borderColor: root.imageBorderColor
                     fillColor: targeted ? root.imageFillColor : "transparent"
                     text: Translation.tr("Content region")

@@ -158,7 +158,7 @@ QtObject {
     }
     // LowPan Shells: no KWin com o Spectacle capturando, as opções da ferramenta do iNiR não valem.
     readonly property bool spectacleCaptures: CompositorService.isKWin
-        && String(Config.options?.lowpan?.captureTool ?? "spectacle") !== "inir"
+        && String(Config.options?.lowpan?.captureTool ?? "inir") !== "inir"
     function shown(spec: var): bool {
         if (spec.section === "capture" && !spec.captureTool && root.spectacleCaptures) return false
         // LowPan Shells: no KWin a página Janelas esconde o que só o Niri faz (layout, bordas, vidro, movimento do Niri).
@@ -977,7 +977,7 @@ QtObject {
             keywords: ["search engine", "google", "duckduckgo", "brave", "bing", "startpage", "buscador"] },
 
         // LowPan Shells: ferramenta de captura exclusiva no KWin (ver system/lowpan-shells-capture).
-        { section: "capture", group: "Capture tool", captureTool: true, label: "Capture tool", description: "Only one of them captures and owns the keys. Spectacle is KDE's own; LowPan Shells snips, reads text, searches and records here.", path: "lowpan.captureTool", kind: "choice", fallback: "spectacle", showIf: () => CompositorService.isKWin,
+        { section: "capture", group: "Capture tool", captureTool: true, label: "Capture tool", description: "Only one of them captures and owns the keys. Spectacle is KDE's own; LowPan Shells snips, reads text, searches and records here.", path: "lowpan.captureTool", kind: "choice", fallback: "inir", showIf: () => CompositorService.isKWin,
             choices: [{label:"Spectacle",value:"spectacle",glyph:"photo_camera"},{label:"LowPan Shells",value:"inir",glyph:"screenshot_region"}],
             keywords: ["spectacle", "screenshot", "tool", "capture", "print", "captura", "ferramenta"] },
         { section: "capture", group: "Capture tool", captureTool: true, label: "Spectacle settings", description: "Print and Meta+Shift+S open Spectacle. Its delay, save folder and recording options are in its own window.", kind: "action", button: "Open", run: () => Quickshell.execDetached(["spectacle", "--launchonly"]), showIf: () => root.spectacleCaptures, keywords: ["spectacle", "settings"] },
@@ -1022,6 +1022,8 @@ QtObject {
             bundle: ["background.parallax.zoom", "background.parallax.workspaceZoom", "background.parallax.workspaceShift", "background.parallax.panelShift", "background.parallax.widgetDepth", "background.parallax.widgetsFactor"],
             choices: [{ label: "Subtle", value: "subtle", values: [0.95, 0.95, 0.7, 0.08, 0.9, 0.9] }, { label: "Balanced", value: "balanced", values: [1, 1, 1, 0.15, 1.2, 1.2] }, { label: "Immersive", value: "immersive", values: [1.08, 1.08, 1.25, 0.22, 1.38, 1.38] }] },
 
+        { section: "capture", group: "Snip", label: "Adjust before capturing", description: "Releasing the mouse keeps the selection with handles to resize and move it; Enter, a double click or the check mark captures.", path: "regionSelector.adjustBeforeCapture", kind: "switch", fallback: true, keywords: ["screenshot", "snip", "capture", "captura", "adjust", "ajustar", "handles", "resize", "enquadrar"] },
+        { section: "capture", group: "Snip", label: "Floating preview", description: "After a capture, a thumbnail waits in the corner for a few seconds: click to annotate, drag it into an app, or open its folder. Off, a notification appears instead.", path: "regionSelector.preview.enable", kind: "switch", fallback: true, keywords: ["screenshot", "preview", "thumbnail", "prévia", "miniatura", "captura"] },
         { section: "capture", group: "Snip", label: "Snap to windows", description: "The selection jumps to the window under the pointer.", path: "regionSelector.targetRegions.windows", kind: "switch", fallback: true, keywords: ["screenshot", "snip", "capture", "captura"] },
         { section: "capture", group: "Snip", label: "Annotate in Satty", description: "Edit opens Satty instead of the built-in editor. Needs satty installed.", path: "regionSelector.annotation.useSatty", kind: "switch", fallback: false, keywords: ["satty", "annotate", "draw", "edit"] },
         { section: "capture", group: "Japanese lookup", label: "Look up Japanese", description: "Text you capture from a manga, a game or a stream shows readings and meanings.", path: "regionSelector.japaneseLookup.enabled", kind: "switch", fallback: true, keywords: ["japanese", "japones", "manga", "kanji", "dictionary", "ocr", "weeb", "otaku", "furigana"] },

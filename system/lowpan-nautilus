@@ -23,4 +23,9 @@ done
 if [ "$tem_pasta" = 0 ] && [ -n "$inicio" ] && [ -d "$inicio" ]; then
     set -- "$@" "$inicio"
 fi
+# Miniaturas para o seletor de arquivos do GTK (2026-11-28): o companheiro acompanha este PID (o exec mantém o
+# número = o Nautilus) e sai quando ele termina; uma cópia só (trava), as aberturas que só repassam ao Nautilus que já
+# roda saem na hora.
+mini="$(dirname "$(readlink -f "$0")")/lowpan-nautilus-miniaturas"
+[ -x "$mini" ] && setsid -f "$mini" "$$" </dev/null >/dev/null 2>&1
 exec /usr/bin/nautilus "$@"

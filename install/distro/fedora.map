@@ -1,0 +1,81 @@
+# LowPan Shells — nomes do Arch (install/pacotes.txt) → Fedora (PLANEJAMENTO §23.3).
+# Conferido no Fedora 45 pelo install/distro/levantar.sh (2026-11-27). O quickshell do repositório oficial é a 0.2.1
+# (fev/2026): velho demais — vem do COPR (0.3.2, a mesma do Arch).
+# Formato: nome-arch  destino
+#   destino = nome-fedora (vários separados por vírgula) | copr:dono/repo:nome | rpmfusion:nome
+#             | binario:receita (install/distro/binarios.tsv) | projeto (system/fonts-distro) | - (não precisa no Fedora)
+# Também nomes que o instalador consulta e não estão no pacotes.txt (mesa, kwin…).
+ark                         ark
+atuin                       atuin
+base-devel                  gcc,gcc-c++,make,rpm-build,redhat-rpm-config
+bluez-utils                 bluez
+cava                        cava
+cliphist                    cliphist
+cmake                       cmake
+curl                        curl
+deno                        binario:deno
+extra-cmake-modules         extra-cmake-modules
+fastfetch                   fastfetch
+ffmpeg                      rpmfusion:ffmpeg
+git                         git
+gpu-screen-recorder         copr:brycensranch/gpu-screen-recorder-git:gpu-screen-recorder
+greetd                      greetd
+gvfs-afc                    gvfs-afc
+gvfs-gphoto2                gvfs-gphoto2
+gvfs-mtp                    gvfs-mtp
+imagemagick                 ImageMagick
+jq                          jq
+kate                        kate
+kde-gtk-config              kde-gtk-config
+kdeplasma-addons            kdeplasma-addons
+kitty                       kitty
+konsole                     konsole
+kscreen                     kscreen
+libnotify                   libnotify
+libqalculate                qalculate
+matugen                     binario:matugen
+mpv                         mpv
+nautilus                    nautilus
+nautilus-python             nautilus-python
+networkmanager              NetworkManager
+pacman-contrib              -
+playerctl                   playerctl
+pyside6                     python3-pyside6
+python                      python3
+python-dbus                 python3-dbus
+python-gobject              python3-gobject
+python-numpy                python3-numpy
+python-pillow               python3-pillow
+python-tqdm                 python3-tqdm
+qt6-5compat                 qt6-qt5compat
+qt6-declarative             qt6-qtdeclarative
+qt6-multimedia              qt6-qtmultimedia
+qt6-multimedia-ffmpeg       -
+qt6-shadertools             qt6-qtshadertools
+qt6-webengine               qt6-qtwebengine
+quickshell                  copr:errornointernet/quickshell:quickshell
+rsync                       rsync
+socat                       socat
+spectacle                   spectacle
+starship                    copr:atim/starship:starship
+syntax-highlighting         kf6-syntax-highlighting
+tesseract                   tesseract
+tesseract-data-eng          tesseract-langpack-eng
+tesseract-data-por          tesseract-langpack-por
+tesseract-data-spa          tesseract-langpack-spa
+tesseract-data-deu          tesseract-langpack-deu
+tesseract-data-fra          tesseract-langpack-fra
+tesseract-data-ita          tesseract-langpack-ita
+ttf-jetbrains-mono-nerd     projeto
+ttf-material-symbols-variable projeto
+ttf-meslo-nerd              projeto
+wl-clipboard                wl-clipboard
+xdg-desktop-portal-kde      xdg-desktop-portal-kde
+xdg-user-dirs               xdg-user-dirs
+yt-dlp                      yt-dlp
+zsh                         zsh
+zsh-autosuggestions         zsh-autosuggestions
+zsh-syntax-highlighting     zsh-syntax-highlighting
+# --- consultados pelo instalador (não instalados por ele)
+kvantum                     kvantum,kvantum-data
+mesa                        mesa-dri-drivers

@@ -212,7 +212,9 @@ Item {
 
     OnDemandPanelLoader {
         identifier: "irisRegionSelector"
+        // LowPan Shells: também enquanto há prévia da captura (ela chega depois de o recortador fechar)
         open: GlobalStates.regionSelectorOpen || GlobalStates.annotationEditorOpen
+            || GlobalStates.capturePreviewPath.length > 0
         requireEnabledPanel: false
         source: "../regionSelector/RegionSelector.qml"
     }

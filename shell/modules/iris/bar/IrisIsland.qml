@@ -132,6 +132,8 @@ Item {
         : root.timerKind === "stopwatch" ? "timer" : "hourglass_top"
 
     readonly property var task: LiveActivities.latest
+    // LowPan: liga o leitor das tarefas do system/lowpan-tarefas (singleton preguiçoso: só existe se alguém o usa)
+    readonly property int lowpanTarefas: LowPanTarefas.ativas
     readonly property color taskTint: IrisStyle.identityColor(String(root.task?.tint ?? "lavender"))
     readonly property var activities: {
         const list = []
@@ -144,6 +146,9 @@ Item {
     readonly property string primary: root.activities[0] ?? "idle"
     readonly property string secondary: root.activities[1] ?? ""
     readonly property bool hasSystemActivity: root.recording || root.timerKind.length > 0 || root.task !== null
+    // LowPan (2026-11-29): aberta na página de atividades e a última tarefa terminou → fecha (antes pulava para a música
+    // ou para a área de trabalho); fechada, a ilha mostra o aviso de "Concluído" do LiveActivities
+    onHasSystemActivityChanged: if (!root.hasSystemActivity && root.expanded && root.page === "activity") root.expanded = false
 
     function pageFor(kind: string): string {
         return kind === "media" ? "media" : kind === "idle" || kind === "" ? "desktop" : "activity"
@@ -412,7 +417,10 @@ Item {
     Connections {
         target: LiveActivities
         function onFinished(activity: var): void {
-            root.showEvent("check_circle", IrisStyle.identityColor(String(activity?.tint ?? "lavender")),
+            // LowPan: tarefa do lowpan-tarefas cancelada ou com erro não ganha o ✓
+            const fim = String(activity?.fim ?? "")
+            root.showEvent(fim === "cancelado" ? "cancel" : fim === "erro" ? "error" : "check_circle",
+                fim === "erro" ? IrisStyle.danger : IrisStyle.identityColor(String(activity?.tint ?? "lavender")),
                 String(activity?.title ?? ""), String(activity?.detail ?? "").length > 0 ? String(activity.detail) : Translation.tr("Done"), -1)
         }
     }

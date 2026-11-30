@@ -2,8 +2,8 @@
 # LowPan Shells — efeitos do KWin vindos do AUR param de carregar quando o kwin atualiza
 # ("was built for a different version of KWin and needs to be rebuilt"). Cada .so grava a versão
 # do KWin para a qual foi compilado (org.kde.kwin.EffectPluginFactory6.8.2); este script compara
-# com o kwin instalado e avisa com um botão que recompila (o pacman pede a senha). Pacote com PKGBUILD
-# próprio em extras/ (ex.: Magic Lamp com o patch lowpan-fallback-sem-painel) é recompilado de lá —
+# com o kwin instalado e avisa com um botão que recompila (o gerenciador de pacotes pede a senha). Pacote com
+# receita própria em extras/ (ex.: Magic Lamp com o patch lowpan-fallback-sem-painel) é recompilado de lá —
 # o yay --rebuild usaria o PKGBUILD do AUR e perderia o patch (aconteceu em 2026-11-17, §21.108).
 #
 #   lowpan-efeitos-kwin            verifica; se houver defasado, notifica (botão "Recompilar")
@@ -14,19 +14,22 @@
 # /usr/bin/kwin_wayland = atualização do kwin). §19.2 linha 51.
 set -u
 
-PLUGINS=/usr/lib/qt6/plugins/kwin
 SELF=$(readlink -f "$0")
-EXTRAS=$(dirname "$(dirname "$SELF")")/extras
+PROJETO=$(dirname "$(dirname "$SELF")")
+EXTRAS=$PROJETO/extras
+# shellcheck source=../install/distro/comum.sh
+. "$PROJETO/install/distro/comum.sh"   # pkg_*: pacman/dnf (§23 F1)
+PLUGINS=$(pkg_plugins_qt)/kwin
 
-kwin_instalado() { pacman -Q kwin 2>/dev/null | awk '{print $2}' | cut -d- -f1; }
+kwin_instalado() { pkg_versao kwin; }
 
 # Pacotes de fora dos repositórios com .so de plugin do KWin compilado para outra versão.
 defasados() {
     local alvo pkg f ver
     alvo=$(kwin_instalado)
     [ -n "$alvo" ] || return 0
-    for pkg in $(pacman -Qmq 2>/dev/null); do
-        for f in $(pacman -Qlq "$pkg" 2>/dev/null | grep "^$PLUGINS/.*\.so$"); do
+    for pkg in $(pkg_de_fora); do
+        for f in $(pkg_arquivos "$pkg" | grep "^$PLUGINS/.*\.so$"); do
             ver=$(grep -aoE 'Factory[0-9]+\.[0-9]+\.[0-9]+' "$f" 2>/dev/null | head -1 | sed 's/^Factory//')
             if [ -n "$ver" ] && [ "$ver" != "$alvo" ]; then
                 echo "$pkg"
@@ -36,15 +39,9 @@ defasados() {
     done
 }
 
-# Espera o pacman terminar (o .path dispara no meio da atualização).
-esperar_pacman() {
-    local n=0
-    while [ -e /var/lib/pacman/db.lck ] && [ $n -lt 600 ]; do sleep 2; n=$((n + 2)); done
-    sleep 3
-}
-
 verificar() {
-    [ "${1:-}" = "--esperar" ] && esperar_pacman
+    # o .path dispara no meio da atualização: espera o gerenciador de pacotes soltar o banco
+    [ "${1:-}" = "--esperar" ] && pkg_esperar
     local lista
     lista=$(defasados | sort -u | tr '\n' ' ' | sed 's/ $//')
     [ -n "$lista" ] || exit 0
@@ -68,28 +65,27 @@ recompilar() {
     echo "Recompilando: $(echo $lista)"
     local pkg dir tmp aur=""
     for pkg in $lista; do
-        dir=$(grep -l "^pkgname=$pkg\$" "$EXTRAS"/*/PKGBUILD 2>/dev/null | head -1)
+        dir=$(pkg_receita_de "$pkg" "$EXTRAS")
         if [ -n "$dir" ]; then
-            # PKGBUILD do projeto (com patch). Compila fora da pasta do projeto: um espaço no caminho
-            # quebra o -ffile-prefix-map.
-            dir=$(dirname "$dir")
-            tmp=$(mktemp -d)
-            cp "$dir"/PKGBUILD "$dir"/*.patch "$tmp"/ 2>/dev/null
-            ( cd "$tmp" && BUILDDIR="$tmp/build" SRCDEST="$tmp/src" PKGDEST="$tmp" makepkg -si --noconfirm ) \
-                || { echo "Falhou: $pkg"; exit 1; }
-            rm -rf "$tmp"
+            # receita do projeto (com patch), compilada fora da pasta do projeto (install/distro: pkg_compilar)
+            pkg_compilar "$dir" --reinstalar || { echo "Falhou: $pkg"; exit 1; }
         else
             aur="$aur $pkg"
         fi
     done
     if [ -n "$aur" ]; then
+        # pacote de fora sem receita no projeto (AUR): o helper recompila
+        local cmd
         # shellcheck disable=SC2086
-        yay -S --rebuild --noconfirm $aur || { echo "Falhou."; exit 1; }
+        cmd=$(pkg_cmd_extra --rebuild $aur)
+        [ -n "$cmd" ] || { echo "Sem helper do AUR (yay/paru) para recompilar:$aur"; exit 1; }
+        eval "$cmd" || { echo "Falhou."; exit 1; }
     fi
     # Recarrega os efeitos habilitados (só pega se o KWin em execução já for o atualizado;
     # se não for, vale no próximo login).
     local f id
-    for f in $(pacman -Qlq $lista 2>/dev/null | grep "^$PLUGINS/effects/plugins/.*\.so$"); do
+    # shellcheck disable=SC2086
+    for f in $(pkg_arquivos $lista | grep "^$PLUGINS/effects/plugins/.*\.so$"); do
         id=$(basename "$f" .so); id=${id#lib}
         qdbus6 org.kde.KWin /Effects org.kde.kwin.Effects.unloadEffect "$id" >/dev/null 2>&1
         qdbus6 org.kde.KWin /Effects org.kde.kwin.Effects.loadEffect "$id" >/dev/null 2>&1

@@ -129,6 +129,7 @@ class KWinDriver implements IDriverContext {
     this.bindEvents();
     this.bindShortcut();
     FloatMemory.load(); // LowPan Tiling: tamanho flutuante lembrado por app (helper da ponte do shell)
+    LpTelas.carregar(); // LowPan Tiling: polegadas de cada tela (regra "flutua só em tela grande")
 
     const clients: Window[] = this.workspace.stackingOrder;
     for (let i = 0; i < clients.length; i++) {
@@ -558,6 +559,7 @@ class KWinDriver implements IDriverContext {
   private bindEvents() {
     this.connect(this.workspace.screensChanged, () => {
       LOG?.send(LogModules.screensChanged, "eventFired");
+      LpTelas.carregar(); // LowPan Tiling: ligou/desligou um monitor
       this.control.onSurfaceUpdate(this);
     });
 

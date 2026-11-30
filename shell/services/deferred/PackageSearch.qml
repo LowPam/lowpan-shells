@@ -11,7 +11,7 @@ import Quickshell.Io
 /**
  * PackageSearch — Async package manager search service.
  *
- * Searches pacman/AUR or XBPS repositories for packages matching a query.
+ * Searches pacman/AUR, XBPS or dnf (LowPan: Fedora, PLANEJAMENTO §23 F5) repositories for packages matching a query.
  * Results are parsed into structured objects with name, version, repo,
  * description, and installed status.
  *
@@ -67,9 +67,11 @@ Singleton {
                 "elif command -v paru &>/dev/null; then paru -S -- \"$1\"; " +
                 "elif command -v pacman &>/dev/null; then sudo pacman -S -- \"$1\"; " +
                 "elif command -v xbps-install &>/dev/null; then sudo xbps-install -S -- \"$1\"; " +
+                "elif command -v dnf &>/dev/null; then sudo dnf install -- \"$1\"; " +
                 "else printf 'No supported package manager found\\n' >&2; exit 127; fi"
             : "if command -v pacman &>/dev/null; then sudo pacman -S -- \"$1\"; " +
                 "elif command -v xbps-install &>/dev/null; then sudo xbps-install -S -- \"$1\"; " +
+                "elif command -v dnf &>/dev/null; then sudo dnf install -- \"$1\"; " +
                 "else printf 'No supported package manager found\\n' >&2; exit 127; fi"
         root._runTerminalScript(script, [pkg])
         return true
@@ -86,6 +88,7 @@ Singleton {
         root._runTerminalScript(
             "if command -v pacman &>/dev/null; then sudo pacman -Rns -- \"$1\"; " +
             "elif command -v xbps-remove &>/dev/null; then sudo xbps-remove -R -- \"$1\"; " +
+            "elif command -v dnf &>/dev/null; then sudo dnf remove -- \"$1\"; " +
             "else printf 'No supported package manager found\\n' >&2; exit 127; fi",
             [pkg]
         )
@@ -97,6 +100,7 @@ Singleton {
             "if command -v pacman &>/dev/null; then " +
                 "if command -v yay &>/dev/null; then yay; elif command -v paru &>/dev/null; then paru; else sudo pacman -Syu; fi; " +
             "elif command -v xbps-install &>/dev/null; then sudo xbps-install -Su; " +
+            "elif command -v dnf &>/dev/null; then sudo dnf upgrade; " +
             "else printf 'No supported package manager found\\n' >&2; exit 127; fi",
             []
         )
@@ -118,6 +122,7 @@ Singleton {
             "if command -v pacman &>/dev/null; then " +
                 "if command -v paccache &>/dev/null; then sudo paccache -rk1; else printf 'paccache is unavailable; install pacman-contrib\\n' >&2; exit 127; fi; " +
             "elif command -v xbps-remove &>/dev/null; then sudo xbps-remove -O; " +
+            "elif command -v dnf &>/dev/null; then sudo dnf clean packages; " +
             "else printf 'No supported package cache cleaner found\\n' >&2; exit 127; fi",
             []
         )
@@ -131,6 +136,21 @@ Singleton {
             "desc=${rest#\"$pkgver\"}; desc=\"${desc#\"${desc%%[![:space:]]*}\"}\"; " +
             "printf '__XBPS__\\t%s\\t%s\\t%s\\t%s\\n' \"$status\" \"$name\" \"$version\" \"$desc\"; " +
             "done"
+    }
+
+    // dnf: uma linha "__DNF__\testado\tnome\tversão\trepositório\tresumo" por pacote (estado "*" = instalado).
+    // Busca pelo nome (o "dnf search" não tem saída fácil de ler); instalados pelo rpm.
+    function _dnfSearchPipeline(limit: int): string {
+        // o --qf do dnf5 entende \n mas não \t: a tabulação vai de verdade, em $T
+        return "T=\"$(printf '\\t')\"; inst=\"$(rpm -qa --qf '%{NAME}\\n')\"; " +
+            "dnf repoquery -q --latest-limit 1 --qf \"%{name}${T}%{version}-%{release}${T}%{repoid}${T}%{summary}\\n\" \"*$1*\" 2>/dev/null | " +
+            "sort -u -t \"$T\" -k1,1 | head -" + limit + " | " +
+            "awk -F '\\t' -v inst=\"$inst\" 'BEGIN { n = split(inst, a, \"\\n\"); for (i = 1; i <= n; i++) I[a[i]] = 1 } " +
+            "{ printf \"__DNF__\\t%s\\t%s\\n\", ($1 in I) ? \"*\" : \"-\", $0 }'"
+    }
+    function _dnfInstalledPipeline(limit: int): string {
+        return "rpm -qa --qf '%{NAME}\\t%{VERSION}-%{RELEASE}\\t@System\\t%{SUMMARY}\\n' | grep -i -F -- \"$1\" | sort -u | head -" + limit + " | " +
+            "sed 's/^/__DNF__\\t*\\t/'"
     }
 
     function search(q: string): void {
@@ -170,6 +190,8 @@ Singleton {
                     "else pacman -Ss \"$1\" 2>/dev/null | head -200; fi; " +
                 "elif command -v xbps-query &>/dev/null && command -v xbps-uhelper &>/dev/null; then " +
                     xbpsSearch + "; " +
+                "elif command -v dnf &>/dev/null && command -v rpm &>/dev/null; then " +
+                    root._dnfSearchPipeline(200) + "; " +
                 "else exit 127; fi",
                 "bash", root.query
             ]
@@ -221,6 +243,24 @@ Singleton {
                         version: fields[3],
                         repo: "xbps",
                         description: fields.slice(4).join("\t"),
+                        installed: fields[1] === "*",
+                        votes: 0,
+                        popularity: 0,
+                        isAur: false
+                    })
+                }
+                i++
+                continue
+            }
+
+            if (line.startsWith("__DNF__\t")) {
+                const fields = line.split("\t")
+                if (fields.length >= 5) {
+                    pkgs.push({
+                        name: fields[2],
+                        version: fields[3],
+                        repo: fields[4],
+                        description: fields.slice(5).join("\t"),
                         installed: fields[1] === "*",
                         votes: 0,
                         popularity: 0,
@@ -285,6 +325,8 @@ Singleton {
             "if command -v pacman &>/dev/null; then pacman -Qs \"$1\" 2>/dev/null | head -100; " +
             "elif command -v xbps-query &>/dev/null && command -v xbps-uhelper &>/dev/null; then " +
                 xbpsSearch + "; " +
+            "elif command -v rpm &>/dev/null && command -v dnf &>/dev/null; then " +
+                root._dnfInstalledPipeline(100) + "; " +
             "else exit 127; fi",
             "bash", root.query
         ]

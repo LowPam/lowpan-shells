@@ -1,6 +1,7 @@
 # LowPan Shells
 
-<p align="center"><img src="shell/assets/images/lowpan/mascote.png" alt="LowPan" width="240"></p>
+<p align="center"><img src="shell/assets/images/lowpan/mascote.png" alt="Panny, the LowPan mascot" width="240"></p>
+<p align="center"><sub>Panny, the LowPan mascot</sub></p>
 
 *[Português](README.md)*
 
@@ -11,9 +12,10 @@ logging out.
 **Based on iNiR by snowarch (https://github.com/snowarch/inir)** — LowPan Shells is a modified version of iNiR; it is
 not iNiR or iRiS.
 
-> **Preview.** For now LowPan Shells has been validated **only on Arch Linux** (Plasma 6.8, KWin 6.8.3, Wayland), on a
-> clean virtual machine and on two real computers. Other distributions are not supported yet: the installer uses
-> `pacman` and stops right at the checks if it isn't there.
+> **Preview.** LowPan Shells has been validated on **Arch Linux** (Plasma 6.8, KWin 6.8.3, Wayland), on a clean virtual
+> machine and on two real computers, and on **Fedora 45 KDE Plasma Desktop** (experimental: validated on a clean
+> virtual machine, from install to uninstall). Other distributions are not supported yet: the installer stops right at
+> the checks.
 
 ## Screenshots
 
@@ -47,9 +49,10 @@ not iNiR or iRiS.
 
 ## Requirements
 
-- Arch Linux (or a derivative with `pacman`)
+- **Arch Linux** (or a derivative with `pacman`), with `base-devel`, or **Fedora KDE Plasma Desktop**, current stable
+  release (Fedora 45; experimental, see [On Fedora](#on-fedora))
 - KDE Plasma 6 with **KWin 6.8 or newer**, in a **Wayland session**
-- `sudo`, `git` and `base-devel` (the rounded corners effect is built during install)
+- `sudo` and `git` (the rounded corners effect is built during install)
 - The project in a folder **without spaces** in its path
 
 No AUR helper needed.
@@ -96,6 +99,29 @@ screen). It offers to restart at the end.
 - **Meta+Ctrl+Alt+P** goes back to Plasma right away (same as `lowpan-shells-switch off`).
 - On the login screen, choose the **Plasma** session: it's your usual Plasma.
 - `./install.sh desinstalar` (in a Plasma session) leaves the machine as it was.
+
+## On Fedora
+
+Same installer, same commands. What changes is where packages come from. Everything goes into the manifest and is
+undone by `./install.sh desinstalar`:
+
+- **COPR:** Quickshell (`errornointernet/quickshell`; the one in the official repository is too old),
+  gpu-screen-recorder (`brycensranch/gpu-screen-recorder-git`) and starship (`atim/starship`). The installer only
+  enables the ones that are missing.
+- **RPM Fusion (free)**, for codecs: Fedora's `ffmpeg-free` is swapped for the full `ffmpeg`
+  (`dnf swap … --allowerasing`). Without it, video wallpapers, mpv and yt-dlp fail on H.264/HEVC. If RPM Fusion is
+  already enabled, it just uses it.
+- **Binaries** Fedora doesn't package (matugen, deno) go to `/usr/local/bin`, downloaded from the official releases with
+  their sha256 checked. The missing fonts (Nerd Fonts, Material Symbols) ship with the project.
+- **Window effects** with LowPan patches (rounded corners, Magic Lamp) become local RPMs, built during install with
+  `rpmbuild`; an installer service rebuilds them when `dnf upgrade` updates KWin.
+- **Login screen:** LowPan's (greetd) replaces Plasma Login Manager, with the SELinux policy for greetd. If you keep the
+  current one, Plasma Login Manager stays.
+- **Uninstall** swaps back to `ffmpeg-free`, removes the COPRs and RPM Fusion the installer enabled, and deletes the
+  binaries.
+
+Out of scope: Fedora Kinoite and the other atomic editions (rpm-ostree), and Fedora with GNOME plus Plasma on top.
+If `git` isn't installed: `sudo dnf install git`.
 
 ## If you use Krohnkite
 

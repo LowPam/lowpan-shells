@@ -246,6 +246,17 @@
         <default></default>
     </entry>
 
+    <!-- LowPan Tiling: apps do "sempre flutuar" que vão para a faixa em tela menor que telaPequenaPolegadas -->
+    <entry name="floatingClassTelaPequena" type="String">
+        <label>Classes that float only on screens of at least telaPequenaPolegadas inches (comma-separated list)</label>
+        <default>org.gnome.Nautilus</default>
+    </entry>
+
+    <entry name="telaPequenaPolegadas" type="Int">
+        <label>Screen diagonal (inches) below which floatingClassTelaPequena apps are tiled</label>
+        <default>18</default>
+    </entry>
+
     <entry name="floatingTitle" type="String">
 	    <label>Float windows with certain string in title(comma-separated list)</label>
         <default></default>

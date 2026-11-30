@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+# LowPan Shells — papel de parede de cada ambiente na tela de login (2026-11-29).
+#
+# A tela de login (usuário "greeter") não lê a pasta pessoal. Este script, rodando como o usuário, copia o papel de
+# parede do LowPan (~/.config/illogical-impulse/config.json) e o do Plasma (~/.config/plasma-org.kde.plasma.desktop-
+# appletsrc, plugin de imagem) para /var/lib/lowpan-greeter/papeis/<usuário>/ — pasta do próprio usuário, criada pelo
+# "lowpan-greeter instalar" — e escreve um indice.json {"iris": "iris-<hash>.jpg", "plasma": "plasma-<hash>.jpg"}.
+# A tela troca o fundo conforme a sessão escolhida (greeter/shell.qml). Só copia quando a origem muda.
+#
+# Disparado pelo lowpan-greeter-papeis.path (mudou um dos dois arquivos) e no login (lowpan-greeter-papeis.service).
+# Sem a pasta (tela de login do LowPan não instalada): sai sem fazer nada.
+import configparser
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+
+USUARIO = os.environ.get("USER") or os.getlogin()
+DESTINO = os.environ.get("LOWPAN_GREETER_PAPEIS") or f"/var/lib/lowpan-greeter/papeis/{USUARIO}"
+CFG = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+IMAGEM = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")  # a tela de login abre direto
+CONVERTER = (".jxl", ".avif", ".heic", ".heif", ".tif", ".tiff")  # viram JPG pelo ffmpeg (Fedora: papel padrão em .jxl)
+VIDEO = (".mp4", ".webm", ".mkv", ".avi", ".mov")
+CACHE = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+
+
+def log(*a):
+    print("lowpan-greeter-papeis:", *a, file=sys.stderr)
+
+
+def tela_principal():
+    try:
+        with open("/etc/lowpan-greeter/config.json") as f:
+            return str(json.load(f).get("telaPrincipal") or "")
+    except (OSError, ValueError):
+        return ""
+
+
+def papel_lowpan():
+    try:
+        with open(os.path.join(CFG, "illogical-impulse", "config.json")) as f:
+            fundo = json.load(f).get("background", {}) or {}
+    except (OSError, ValueError):
+        return ""
+    por_tela = [m for m in fundo.get("wallpapersByMonitor", []) or [] if m.get("path")]
+    principal = tela_principal()
+    escolha = next((m for m in por_tela if principal and m.get("monitor") == principal), None)
+    if escolha is None and por_tela:
+        escolha = por_tela[0]
+    return str(escolha["path"] if escolha else fundo.get("wallpaperPath") or "")
+
+
+def imagem_do_pacote(caminho):
+    """Pacote de papel de parede do KDE (pasta): a imagem de contents/images de maior resolução (nome LxA), senão a
+    maior em bytes."""
+    imgs = [p for p in glob.glob(os.path.join(caminho, "contents", "images", "*"))
+            if p.lower().endswith(IMAGEM + CONVERTER)]
+    if not imgs:
+        return ""
+
+    def chave(p):
+        m = re.match(r"^(\d+)x(\d+)\.", os.path.basename(p))
+        return (int(m.group(1)) * int(m.group(2)) if m else 0, os.path.getsize(p))
+
+    return max(imgs, key=chave)
+
+
+def ler_chave(arquivo, grupo, chave):
+    cp = configparser.RawConfigParser(strict=False)
+    cp.optionxform = str
+    try:
+        cp.read(arquivo, encoding="utf-8")
+        return cp.get(grupo, chave, fallback="")
+    except (configparser.Error, OSError):
+        return ""
+
+
+def papel_padrao_plasma():
+    """Plugin de imagem sem "Image=" = papel padrão do tema global (Look and Feel) ativo: [Wallpaper] Image=<nome> no
+    contents/defaults dele → pacote em …/wallpapers/<nome> (Fedora: "Fedora"; KDE: "Next")."""
+    dados = [os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")] + \
+        (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    tema = ""
+    for arq in (os.path.join(CFG, "kdeglobals"), os.path.join(CFG, "kdedefaults", "kdeglobals"), "/etc/xdg/kdeglobals"):
+        tema = ler_chave(arq, "KDE", "LookAndFeelPackage")
+        if tema:
+            break
+    nome = ""
+    for d in dados:
+        nome = ler_chave(os.path.join(d, "plasma", "look-and-feel", tema or "org.kde.breeze.desktop",
+                                      "contents", "defaults"), "Wallpaper", "Image")
+        if nome:
+            break
+    for n in [nome, "Next"] if nome else ["Next"]:
+        for d in dados:
+            img = imagem_do_pacote(os.path.join(d, "wallpapers", n))
+            if img:
+                return img
+    return ""
+
+
+def convertido(imagem, origem):
+    """Formato que a tela de login pode não abrir (JPEG XL…) → JPG de até 1920 px de largura, em cache."""
+    if not shutil.which("ffmpeg"):
+        return ""
+    st = os.stat(origem)
+    nome = hashlib.md5(f"{imagem}|{st.st_mtime_ns}".encode()).hexdigest() + ".jpg"
+    saida = os.path.join(CACHE, "lowpan-shells", "greeter-quadros", nome)
+    if os.path.isfile(saida) and os.path.getsize(saida) > 0:
+        return saida
+    os.makedirs(os.path.dirname(saida), exist_ok=True)
+    try:
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", imagem, "-frames:v", "1",
+                        "-vf", "scale='min(1920,iw)':-2", "-update", "1", "-q:v", "3", saida],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=60, check=False)
+    except subprocess.TimeoutExpired:
+        return ""
+    return saida if os.path.isfile(saida) and os.path.getsize(saida) > 0 else ""
+
+
+def sem_file(url):
+    """file:///x, file:/x → /x"""
+    url = str(url or "")
+    if url.startswith("file:"):
+        url = urllib.parse.unquote(re.sub(r"^file:(//)?", "", url))
+    return url
+
+
+def papel_plasma():
+    """Imagem, vídeo ou prévia do papel do Plasma (contêiner da tela 0 primeiro). Plugins: imagem do KDE, Smart Video
+    Wallpaper (vídeo → quadro, em main) e Wallpaper Engine (prévia do item da Workshop). Sem nada utilizável no plugin
+    ativo: a imagem guardada no plugin de imagem do mesmo contêiner (o Plasma a mantém ao trocar de plugin)."""
+    arq = os.path.join(CFG, "plasma-org.kde.plasma.desktop-appletsrc")
+    cp = configparser.RawConfigParser(strict=False)
+    cp.optionxform = str
+    try:
+        cp.read(arq, encoding="utf-8")
+    except (configparser.Error, OSError):
+        return ""
+    conts = []
+    for sec in cp.sections():
+        partes = sec.split("][")
+        if len(partes) == 2 and partes[0] == "Containments" and cp.has_option(sec, "wallpaperplugin"):
+            conts.append((cp.get(sec, "lastScreen", fallback="99"), sec))
+    conts.sort(key=lambda c: (c[0] != "0", c[0]))
+
+    def geral(sec, plugin, chave):
+        return cp.get(f"{sec}][Wallpaper][{plugin}][General", chave, fallback="")
+
+    for _, sec in conts:
+        plugin = cp.get(sec, "wallpaperplugin", fallback="")
+        achado = ""
+        if plugin == "luisbocanegra.smart.video.wallpaper.reborn":
+            try:
+                videos = json.loads(geral(sec, plugin, "VideoUrls") or "[]")
+                achado = next((sem_file(v.get("filename")) for v in videos if v.get("enabled", True)), "")
+            except (ValueError, AttributeError):
+                achado = ""
+        elif plugin == "com.github.catsout.wallpaperEngineKde":
+            pasta = os.path.dirname(sem_file(geral(sec, plugin, "WallpaperSource").split("+")[0]))
+            try:
+                with open(os.path.join(pasta, "project.json"), encoding="utf-8") as f:
+                    previa = json.load(f).get("preview") or ""
+                achado = os.path.join(pasta, previa) if previa else ""
+            except (OSError, ValueError):
+                achado = ""
+        if not (achado and os.path.isfile(achado)):
+            achado = sem_file(geral(sec, "org.kde.image", "Image"))
+            if os.path.isdir(achado):
+                achado = imagem_do_pacote(achado)
+            elif not achado and plugin == "org.kde.image":
+                achado = papel_padrao_plasma()  # nunca trocado: o padrão do tema global
+        if achado and os.path.isfile(achado):
+            return achado
+    return ""
+
+
+def quadro_de_video(video):
+    """Quadro representativo do vídeo (papel animado): o mesmo que o shell gera para as cores do tema
+    (~/.cache/quickshell/video_thumbnails/<md5 do caminho>.jpg); se faltar, gera com o mesmo comando."""
+    nome = hashlib.md5(video.encode()).hexdigest() + ".jpg"
+    do_shell = os.path.join(CACHE, "quickshell", "video_thumbnails", nome)
+    if os.path.isfile(do_shell) and os.path.getsize(do_shell) > 0:
+        return do_shell
+    if not shutil.which("ffmpeg"):
+        return ""
+    meu = os.path.join(CACHE, "lowpan-shells", "greeter-quadros", nome)
+    if os.path.isfile(meu) and os.path.getsize(meu) > 0:
+        return meu
+    os.makedirs(os.path.dirname(meu), exist_ok=True)
+    base = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-threads", "2"]
+    for cmd in (base + ["-ss", "1", "-i", video, "-an", "-vf", r"select='not(mod(n\,3))',thumbnail=n=10",
+                        "-frames:v", "1", "-update", "1", "-q:v", "2", meu],
+                base + ["-i", video, "-vframes", "1", "-update", "1", "-q:v", "2", meu]):
+        try:
+            subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=60, check=False)
+        except subprocess.TimeoutExpired:
+            continue
+        if os.path.isfile(meu) and os.path.getsize(meu) > 0:
+            return meu
+    return ""
+
+
+def assinatura(caminho):
+    """resumo de caminho+tamanho+data (o índice é legível por todos: não guarda o caminho das imagens)"""
+    st = os.stat(caminho)
+    return hashlib.sha1(f"{os.path.realpath(caminho)}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()
+
+
+def main():
+    if not os.path.isdir(DESTINO) or not os.access(DESTINO, os.W_OK):
+        return 0
+    indice_arq = os.path.join(DESTINO, "indice.json")
+    try:
+        with open(indice_arq) as f:
+            antigo = json.load(f)
+    except (OSError, ValueError):
+        antigo = {}
+    novo = {"origem": {}}
+    for amb, papel in (("iris", papel_lowpan()), ("plasma", papel_plasma())):
+        if not (papel and os.path.isfile(papel) and os.access(papel, os.R_OK)):
+            continue
+        origem = papel  # a assinatura segue a origem (o vídeo), a cópia é o quadro
+        if papel.lower().endswith(VIDEO):
+            papel = quadro_de_video(papel)
+            if not papel:
+                continue
+        elif papel.lower().endswith(CONVERTER):
+            papel = convertido(papel, origem)
+            if not papel:
+                continue
+        elif not papel.lower().endswith(IMAGEM):
+            continue
+        sig = assinatura(origem)
+        nome_ant = antigo.get(amb)
+        if (antigo.get("origem") or {}).get(amb) == sig and nome_ant and os.path.isfile(os.path.join(DESTINO, nome_ant)):
+            novo[amb] = nome_ant
+            novo["origem"][amb] = sig
+            continue
+        ext = os.path.splitext(papel)[1].lower()
+        nome = f"{amb}-{sig[:10]}{ext}"  # nome novo a cada troca: sem cache velho
+        fd, tmp = tempfile.mkstemp(dir=DESTINO, prefix=".tmp-")
+        os.close(fd)
+        try:
+            shutil.copyfile(papel, tmp)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, os.path.join(DESTINO, nome))
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        novo[amb] = nome
+        novo["origem"][amb] = sig
+        log(f"{amb}: {origem}" + (f" (quadro: {papel})" if papel != origem else ""))
+    if novo == antigo:
+        return 0
+    fd, tmp = tempfile.mkstemp(dir=DESTINO, prefix=".tmp-")
+    with os.fdopen(fd, "w") as f:
+        json.dump(novo, f, indent=1, ensure_ascii=False)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, indice_arq)
+    # apaga as cópias que o índice não usa mais
+    em_uso = {novo.get("iris"), novo.get("plasma")}
+    for p in glob.glob(os.path.join(DESTINO, "*")):
+        n = os.path.basename(p)
+        if n != "indice.json" and n not in em_uso and (n.startswith("iris-") or n.startswith("plasma-")):
+            os.unlink(p)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

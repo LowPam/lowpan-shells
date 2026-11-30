@@ -14,11 +14,13 @@ a_kconf kwinrc Windows DelayFocusInterval 100
 # por isso vem depois do 15-separar-tema.
 a_kconf kwinrc org.kde.kdecoration2 library org.kde.breeze
 a_kconf kwinrc org.kde.kdecoration2 theme Breeze
-if pacman -Q lowpan-kwin-rounded-corners >/dev/null 2>&1; then
+if pkg_tem lowpan-kwin-rounded-corners; then
     a_klista kwinrc LowPan-Round-Corners Exclusions quickshell
     a_kconf kwinrc LowPan-Round-Corners UseNativeDecorationShadows true
-    # cantos por ambiente: o nosso no LowPan, o que a pessoa tinha no Plasma (guarda o dela agora, na instalação)
-    a_cmd "$(t "window corners per environment (ours in LowPan, yours in Plasma)" "cantos por ambiente (o nosso no LowPan, o seu no Plasma)")" \
+    # cantos por ambiente: o nosso no LowPan, o que a pessoa tinha no Plasma (guarda o dela agora, na instalação).
+    # a_cmd_sis: ele carrega/descarrega efeitos no KWin por D-Bus — no teste com --sem-sistema numa HOME falsa o
+    # desinstalar "restaurava" os cantos do Plasma na sessão de verdade (2026-11-27, §23 F2)
+    a_cmd_sis "$(t "window corners per environment (ours in LowPan, yours in Plasma)" "cantos por ambiente (o nosso no LowPan, o seu no Plasma)")" \
         "[ -f '${XDG_STATE_HOME:-$HOME/.local/state}/lowpan-shells/cantos-ambiente.json' ]" \
         "'$PROJETO/system/lowpan-cantos-ambiente' agora" "'$PROJETO/system/lowpan-cantos-ambiente' restaurar"
 else st_pula "Rounded Corners: $(t "package not installed yet" "pacote ainda não instalado")"; fi

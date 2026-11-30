@@ -81,7 +81,25 @@ class KWinWindow implements IDriverWindow {
    * Lida a cada consulta: o motor relê a lista a cada segundo e a mudança vale para as janelas já abertas.
    */
   public get lpFloatApp(): boolean {
-    return KWinWindow.lpInList(KWINCONFIG.floatingClass, this.window);
+    if (!KWinWindow.lpInList(KWINCONFIG.floatingClass, this.window)) return false;
+    // seletor de arquivos do Nautilus sem janela-mãe (o "Salvar como" da prévia do capturador, 2026-11-29): divide a
+    // classe com a janela principal e, sem mãe, não é transient → flutua sempre, pelo título atual (lido ao vivo)
+    if (KWinWindow.lpTituloSeletor(this.window)) return true;
+    // tela pequena (< 18"): os apps de floatingClassTelaPequena (o Nautilus) vão para a faixa como os outros
+    return !(LpTelas.soTelaGrande(this.window) && LpTelas.pequena(this.window));
+  }
+
+  /** título de seletor que flutua mesmo em tela pequena (kwinrc lpTitulosSeletor; padrão: o "Salvar como" do capturador) */
+  public static lpTituloSeletor(window: Window): boolean {
+    let raw = "Salvar captura,Save screenshot";
+    try {
+      raw = String(KWIN.readConfig("lpTitulosSeletor", raw));
+    } catch (e) {
+      return false;
+    }
+    const titulo = String(window.caption || "");
+    const lista = raw.split(",").map((t) => t.trim()).filter((t) => t !== "");
+    return titulo !== "" && matchWords(titulo, lista) >= 0;
   }
 
   public static lpInList(list: string[], window: Window): boolean {
@@ -97,8 +115,14 @@ class KWinWindow implements IDriverWindow {
    */
   public get lpRememberFloat(): boolean {
     const w = this.window;
+    // janela sem título próprio (o KWin mostra a classe/app no lugar): é de apoio, não a principal — ex.: Propriedades
+    // destacadas do Nautilus, que abriam do tamanho da janela principal (2026-11-29)
+    const titulo = String(w.caption || "").trim();
+    const semTitulo =
+      titulo === "" || titulo === String(w.resourceClass || "") || titulo === String(w.desktopFileName || "");
     return (
       this.lpFloatApp &&
+      !semTitulo &&
       !w.modal &&
       !w.transient &&
       w.resizeable &&

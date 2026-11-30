@@ -69,6 +69,12 @@ Flickable {
                 color: IrisStyle.muted
                 font.pixelSize: IrisStyle.typeLabel
             }
+            IrisText {
+                Layout.alignment: Qt.AlignHCenter
+                text: Translation.tr("Mascot: %1").arg("Panny") // nome escolhido pelo dono (2026-11-29)
+                color: IrisStyle.muted
+                font.pixelSize: IrisStyle.typeLabel
+            }
         }
 
         InfoCard {

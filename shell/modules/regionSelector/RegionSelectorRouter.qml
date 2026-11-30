@@ -42,12 +42,17 @@ Scope {
         const fmt = Config.options?.regionSelector?.screenshotNameFormat || "ss-%Y%m%d-%H%M%S"
         const copy = q(Quickshell.shellPath("scripts/clipboard-copy.sh"))
         const what = kind === "window" ? "--active-window" : ""
-        Quickshell.execDetached(["/usr/bin/bash", "-c",
-            `_dir=${q(Directories.screenshotsPath)} && mkdir -p "$_dir" && _ss="$_dir/$(date +${q(fmt)}).png"`
+        // LowPan Shells: com a prévia ligada, o fim imprime o caminho e a prévia aparece (GlobalStates.runCapture)
+        const fim = GlobalStates.capturePreviewEnabled
+            ? `printf '%s\\n' "$_ss"`
+            : `/usr/bin/notify-send "${Translation.tr("Screenshot copied")}" "$_ss" -a "Screenshot" -i camera-photo -t 3000`
+        GlobalStates.runCapture(
+            `_dir=${q(GlobalStates.captureSaveDir())} && mkdir -p "$_dir" && _ss="$_dir/$(date +${q(fmt)}).png"`
             + ` && ${q(Quickshell.shellPath("scripts/lowpan-kwin-capture"))} ${what} "$_ss"`
             + ` && ${copy} < "$_ss" && printf '%s' "$_ss" | ${copy} --primary`
-            + ` && /usr/bin/notify-send "${Translation.tr("Screenshot copied")}" "$_ss" -a "Screenshot" -i camera-photo -t 3000`
-            + ` || /usr/bin/notify-send "${Translation.tr("Screenshot failed")}" "KWin ScreenShot2" -a "Screenshot" -i dialog-error -t 4000`])
+            + ` && ${fim}`
+            + ` || { /usr/bin/notify-send "${Translation.tr("Screenshot failed")}" "KWin ScreenShot2" -a "Screenshot" -i dialog-error -t 4000; exit 1; }`,
+            String(GlobalStates.focusedScreen?.name ?? ""))
     }
     function recordScreen(): void {
         if (root.useSpectacle) { Quickshell.execDetached(["spectacle", "--record", "screen"]); return }
@@ -55,10 +60,10 @@ Scope {
         RecorderStatus.scheduleQuickCheck()
     }
 
-    // LowPan Shells: no KWin a captura é exclusiva (lowpan.captureTool). Com "spectacle" (padrão)
-    // todo pedido vai para o Spectacle; com "inir" o seletor do iNiR abre (imagem via KWin ScreenShot2).
+    // LowPan Shells: no KWin a captura é exclusiva (lowpan.captureTool). Com "spectacle"
+    // todo pedido vai para o Spectacle; com "inir" (padrão desde 2026-11-29) o seletor abre (imagem via KWin ScreenShot2).
     readonly property bool useSpectacle: CompositorService.isKWin
-        && (Config.options?.lowpan?.captureTool ?? "spectacle") !== "inir"
+        && (Config.options?.lowpan?.captureTool ?? "inir") !== "inir"
     Connections {
         target: GlobalStates
         enabled: root.useSpectacle

@@ -34,7 +34,9 @@ Singleton {
         id: runnerProbeProc
         command: [
             "/usr/bin/bash", "-lc",
-            "command -v qml6 || command -v qml || { [ -x /usr/lib/qt6/bin/qml ] && printf '%s\\n' /usr/lib/qt6/bin/qml; }"
+            // Qt 6 antes do "qml" genérico (no Fedora ele pode ser o do Qt 5); o do Fedora fica em lib64, no
+            // qt6-qtdeclarative-devel (não instalado pelo LowPan: 35 pacotes só para este recurso; §23 F4)
+            "command -v qml6 || { for q in /usr/lib/qt6/bin/qml /usr/lib64/qt6/bin/qml; do [ -x \"$q\" ] && { printf '%s\\n' \"$q\"; exit 0; }; done; command -v qml; }"
         ]
         stdout: StdioCollector { id: probeOut }
         stderr: StdioCollector { id: probeErr }

@@ -1710,6 +1710,18 @@ Item {
                 radius: IrisStyle.radiusTile
                 color: IrisStyle.controlPlated ? IrisStyle.plateFillFor(IrisStyle.controlPlate) : IrisStyle.fillQuiet
 
+                // Destaque do segmento escolhido (2026-11-29): ficava fixo no LowPan; agora desliza para o Plasma
+                // enquanto a confirmação está aberta e volta no Cancelar
+                Rectangle {
+                    x: 2 + (envBox.confirming ? (parent.width - 4) / 2 : 0)
+                    y: 2
+                    width: (parent.width - 4) / 2
+                    height: parent.height - 4
+                    radius: IrisStyle.radiusTile - 2
+                    color: IrisStyle.raised
+                    Behavior on x { NumberAnimation { duration: IrisStyle.duration(180); easing.type: IrisStyle.feedbackEasing } }
+                }
+
                 Row {
                     anchors.fill: parent
                     anchors.margins: 2
@@ -1718,11 +1730,6 @@ Item {
                     Item {
                         width: parent.width / 2
                         height: parent.height
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: IrisStyle.radiusTile - 2
-                            color: IrisStyle.raised
-                        }
                         Column {
                             anchors.centerIn: parent
                             spacing: Math.round(2 * root.d)
@@ -1730,15 +1737,15 @@ Item {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 text: "visibility"
                                 iconSize: Math.round(20 * root.d)
-                                fill: 1
-                                color: IrisStyle.accent
+                                fill: envBox.confirming ? 0 : 1
+                                color: envBox.confirming ? IrisStyle.subtext : IrisStyle.accent
                             }
                             IrisText {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 text: "LowPan"
                                 font.pixelSize: IrisStyle.typeFootnote
-                                font.weight: IrisStyle.weight(Font.DemiBold)
-                                color: IrisStyle.text
+                                font.weight: envBox.confirming ? Font.Normal : IrisStyle.weight(Font.DemiBold)
+                                color: envBox.confirming ? IrisStyle.subtext : IrisStyle.text
                             }
                         }
                     }
@@ -1756,7 +1763,7 @@ Item {
                         Rectangle {
                             anchors.fill: parent
                             radius: IrisStyle.radiusTile - 2
-                            color: plasmaSegment.containsMouse ? IrisStyle.fillHover : "transparent"
+                            color: plasmaSegment.containsMouse && !envBox.confirming ? IrisStyle.fillHover : "transparent"
                             Behavior on color { ColorAnimation { duration: IrisStyle.duration(120); easing.type: IrisStyle.feedbackEasing } }
                         }
                         Column {
@@ -1771,7 +1778,8 @@ Item {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 text: "Plasma"
                                 font.pixelSize: IrisStyle.typeFootnote
-                                color: IrisStyle.subtext
+                                font.weight: envBox.confirming ? IrisStyle.weight(Font.DemiBold) : Font.Normal
+                                color: envBox.confirming ? IrisStyle.text : IrisStyle.subtext
                             }
                         }
                     }

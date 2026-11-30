@@ -40,6 +40,19 @@ Scope {
         }
     }
 
+    // LowPan Shells: prévia flutuante depois da captura, na tela onde ela foi feita
+    Loader {
+        id: previewLoader
+        active: GlobalStates.capturePreviewSerial > 0 && GlobalStates.capturePreviewPath.length > 0
+        sourceComponent: CapturePreview {
+            screen: Quickshell.screens.find(s => s.name === GlobalStates.capturePreviewScreen)
+                ?? GlobalStates.focusedScreen ?? Quickshell.screens[0]
+            path: GlobalStates.capturePreviewPath
+            serial: GlobalStates.capturePreviewSerial
+            onTerminou: GlobalStates.capturePreviewPath = ""
+        }
+    }
+
     // Native annotation editor (Edit action). Lives in this Scope so it survives
     // the selection overlay dismissing.
     Loader {

@@ -1,9 +1,14 @@
 # Opcionais (§22.3 B) — cada um segue a resposta gravada em respostas.env
 titulo "$(t "Optional" "Opcionais")"
+# captura (2026-11-29): sem pergunta, "inir" = o capturador do LowPan na sessão LowPan; as teclas do KDE valem nas duas
+# sessões, então o lowpan-captura-sessao.service as acerta em cada login (Plasma = Spectacle sempre). Aqui: a escolha
+# gravada + as teclas certas para a sessão em que o instalador roda.
 _cap="$PROJETO/system/lowpan-shells-capture"
-a_cmd_sis "$(t "capture tool" "ferramenta de captura"): $CAPTURA" \
-    "'$_cap' status | grep -qE '^(tool|ferramenta): $CAPTURA' && ! '$_cap' status | grep -qE '^  $([[ $CAPTURA == inir ]] && echo '-' || echo '✓') '" \
-    "'$_cap' $CAPTURA" "'$_cap' spectacle"
+a_link "$PROJETO/system/lowpan-captura-sessao.service" "$UNITS/lowpan-captura-sessao.service"
+a_unit lowpan-captura-sessao.service
+a_cmd_sis "$(t "capture tool" "ferramenta de captura"): $(nome_captura "$CAPTURA") ($(t "Plasma: Spectacle" "no Plasma: Spectacle"))" \
+    "'$_cap' status | grep -qE '^(tool|ferramenta): $CAPTURA' && '$_cap' sessao --verificar" \
+    "'$_cap' $CAPTURA && '$_cap' sessao" "'$_cap' spectacle"
 if [[ "$TILING" == sim ]]; then
     # o motor vai compilado no projeto (pkg/, 2026-11-21): a instalação copia e guarda o hash do git do pkg/; um pkg/
     # novo (atualizar) é copiado de novo. Sem hash guardado (instalação antiga) basta o motor existir. O KWin só relê o
@@ -31,7 +36,7 @@ if [[ "$TILING" == sim ]]; then
         "_ts=\"\$('$PROJETO/system/lowpan-shells-tiling' status)\"; grep -qE 'LowPan: (on|ligado)' <<<\"\$_ts\" && grep -qE '^(engine: installed|motor: instalado)' <<<\"\$_ts\" && [ \"\$(kreadconfig6 --file kwinrc --group Plugins --key lowpan-tilingEnabled)\" = true ]" \
         "'$PROJETO/system/lowpan-shells-tiling' on --ambiente iris" "'$PROJETO/system/lowpan-shells-tiling' off --ambiente iris"
 else st_pula "tiling ($(t "answer" "resposta"): $TILING)"; fi
-if ! pacman -Q kvantum >/dev/null 2>&1; then st_pula "$(t "Kv* colour schemes: kvantum not installed" "esquemas Kv*: kvantum não instalado")"
+if ! pkg_tem kvantum; then st_pula "$(t "Kv* colour schemes: kvantum not installed" "esquemas Kv*: kvantum não instalado")"
 elif [[ "$KVANTUM" == sim ]]; then
     _kv="$PROJETO/system/lowpan-hide-kvantum-colors"
     if [[ -n "$RAIZ_SISTEMA" ]]; then   # teste: raiz falsa, sem sudo
@@ -46,8 +51,8 @@ elif [[ "$KVANTUM" == sim ]]; then
 else st_pula "$(t "Kv* colour schemes" "esquemas Kv*") ($(t "answer" "resposta"): $KVANTUM)"; fi
 if [[ "$MAGICLAMP" == sim ]]; then
     a_cmd_sis "Magic Lamp $(t "with the LowPan patch" "com o patch do LowPan")" \
-        "pacman -Q kwin-effects-yet-another-magic-lamp-reloaded-git" \
-        "compilar_pacote '$PROJETO/extras/magic-lamp-reloaded' # makepkg -si" \
+        "pkg_tem kwin-effects-yet-another-magic-lamp-reloaded-git" \
+        "pkg_compilar '$PROJETO/extras/magic-lamp-reloaded'" \
         "pacote_para_remover kwin-effects-yet-another-magic-lamp-reloaded-git"
 else st_pula "Magic Lamp ($(t "answer" "resposta"): $MAGICLAMP)"; fi
 if ! command -v waydroid >/dev/null; then st_pula "Waydroid: $(t "not installed" "não instalado")"

@@ -26,7 +26,9 @@ window.csd:backdrop {
 }
 
 .nautilus-window .sidebar-pane,
-.nautilus-window .sidebar-pane:backdrop {
+.nautilus-window .sidebar-pane:backdrop,
+.nautilus-file-chooser .sidebar-pane,
+.nautilus-file-chooser .sidebar-pane:backdrop {
   background-color: @theme_bg_color_breeze; /* era #2a2a30; = janela do Breeze (#202326), igual ao Dolphin */
   border-radius: 10px;
 }
@@ -53,4 +55,76 @@ window.csd:backdrop {
 window {
   font-family: "SF Pro Text";
   font-size: 10pt;
+}
+
+/* Diálogos (Propriedades, Renomear, Conectar ao servidor…) opacos, 2026-11-28: o tema base deixa o cartão do
+   AdwDialog com o fundo da janela a 65% (via o conteúdo da janela por trás) e os floating/bottom-sheet a 96%. */
+dialog-host > dialog.background sheet,
+floating-sheet > sheet.background,
+bottom-sheet > sheet.background {
+  background-color: @dialog_bg_color;
+}
+
+/* Lateral do seletor de arquivos do GTK opaca (2026-11-28; o tema base a deixa transparente, mostrando a janela por
+   trás). Desde então o Nautilus usa o diálogo do KDE (GDK_DEBUG=portals no lowpan-nautilus); fica para os casos que
+   ainda caiam no seletor interno. */
+window.filechooser placessidebar,
+window.filechooser .sidebar-pane {
+  background-color: @sidebar_bg_color;
+}
+
+/* Seletor de arquivos do GTK: item selecionado como no Nautilus (cinza suave, texto normal), não o azul cheio do tema
+   base (2026-11-29). Grade e lista. */
+window.filechooser gridview > child {
+  border-radius: 12px;
+}
+window.filechooser gridview > child:selected,
+window.filechooser columnview > listview > row:selected {
+  color: @window_fg_color;
+  background-color: alpha(currentColor, 0.12);
+}
+window.filechooser gridview > child:selected:hover,
+window.filechooser columnview > listview > row:selected:hover {
+  background-color: alpha(currentColor, 0.16);
+}
+window.filechooser gridview > child:selected:active,
+window.filechooser columnview > listview > row:selected:active {
+  background-color: alpha(currentColor, 0.2);
+}
+
+/* Seletor de arquivos do GTK (2026-11-29): pasta atual na barra de caminho com o cinza do caminho do Nautilus (era o
+   azul de destaque) e respiro entre a barra e a primeira fileira da grade. */
+window.filechooser pathbar button:checked,
+window.filechooser .path-bar button:checked {
+  color: @window_fg_color;
+  background-color: alpha(@window_fg_color, 0.15);
+  background-image: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+window.filechooser pathbar button:checked:hover,
+window.filechooser .path-bar button:checked:hover {
+  background-color: alpha(@window_fg_color, 0.2);
+}
+window.filechooser gridview {
+  padding-top: 12px;
+}
+
+/* Janelas soltas opacas (2026-11-29): o tema base põe toda .background com o fundo a 65% (translúcida); a janela
+   principal tem regras próprias, mas a das Propriedades destacada ("Destacar janela") e outros diálogos soltos não. */
+window.background:not(.nautilus-window) {
+  background-color: @window_bg_color;
+}
+
+/* Seletor de arquivos do próprio Nautilus (portal FileChooser na sessão LowPan, 2026-11-29): a lateral usa a regra da
+   janela principal (.nautilus-file-chooser junto do .nautilus-window acima) e sem os botões de ejetar/desmontar
+   (pedido do dono; no seletor só se escolhe pasta). O GTK 4 não tem display:none no CSS: botão zerado e invisível. */
+.nautilus-file-chooser .sidebar-pane button.sidebar-button {
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  opacity: 0;
+  -gtk-icon-size: 0;
 }

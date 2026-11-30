@@ -1,0 +1,550 @@
+#!/usr/bin/env python3
+"""LowPan Shells — servidor de tarefas (progresso de cópias, compactação…) para a ilha (2026-11-29).
+
+No Plasma quem atende o protocolo de tarefas do KDE (org.kde.JobViewServer: JobViewServerV2 + JobViewV3) é o
+plasmashell; no LowPan ninguém atendia e as cópias do Dolphin, o Ark, o KIO e o nosso lowpan-compactar não mostravam
+progresso nenhum. Este serviço ocupa esse nome só na sessão LowPan (sobe e desce junto com o lowpan-shells.service) e:
+  - grava o estado das tarefas em $XDG_RUNTIME_DIR/lowpan-tarefas.json (gravação atômica, no máximo 4 por segundo),
+    que o shell vigia e mostra na ilha;
+  - recebe os pedidos da ilha pela interface própria org.lowpan.Tarefas (Pausar/Continuar/Cancelar/Dispensar) e os
+    repassa ao app dono da tarefa pelos sinais do protocolo (suspend/resume/cancelRequested).
+Tarefa terminada fica no arquivo alguns segundos com o resultado ("ok", "erro", "cancelado") e sai sozinha; a de um
+app que fechou sem terminar sai como "erro".
+
+Uso:
+  lowpan-tarefas                         servidor (pelo lowpan-tarefas.service)
+  lowpan-tarefas pausar|continuar|cancelar|dispensar ID
+  lowpan-tarefas listar                  o estado atual (JSON)
+"""
+import json
+import os
+import stat
+import sys
+import time
+from pathlib import Path
+
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+try:            # PyGObject novo: as partes só-Unix saíram do Gio/GLib (as antigas avisam que vão sumir)
+    gi.require_version("GioUnix", "2.0")
+    from gi.repository import GioUnix, GLibUnix
+    _AppInfo, _sinal_unix = GioUnix.DesktopAppInfo, GLibUnix.signal_add
+except (ImportError, ValueError):
+    _AppInfo, _sinal_unix = Gio.DesktopAppInfo, GLib.unix_signal_add
+
+NOME_KDE = "org.kde.JobViewServer"
+# Os apps KDE (KIO: Dolphin, Ark…) perguntam ao org.kde.kuiserver, no mesmo /JobViewServer, se o servidor mostra o
+# progresso (requiresJobTracker = false); sem resposta, abrem a janela própria de progresso (teste no Dolphin,
+# 2026-11-29). O plasmashell ocupa os dois nomes.
+NOME_KUISERVER = "org.kde.kuiserver"
+NOME_NOSSO = "org.lowpan.Tarefas"
+CAMINHO_NOSSO = "/org/lowpan/Tarefas"
+ESTADO = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "lowpan-tarefas.json"
+INTERVALO_MS = 250          # gravação do estado: no máximo 4 por segundo
+FICA_MS = 5000              # tarefa terminada fica este tempo no estado (o shell mostra "Concluído")
+CAP_CANCELAR, CAP_PAUSAR = 1, 2
+
+XML = """<node>
+ <interface name="org.kde.JobViewServerV2">
+  <method name="requestView">
+   <arg direction="in" type="s" name="desktopEntry"/>
+   <arg direction="in" type="i" name="capabilities"/>
+   <arg direction="in" type="a{sv}" name="hints"/>
+   <arg direction="out" type="o" name="trackerPath"/>
+  </method>
+ </interface>
+ <interface name="org.kde.JobViewV3">
+  <method name="terminate">
+   <arg direction="in" type="u" name="errorCode"/>
+   <arg direction="in" type="s" name="errorMessage"/>
+   <arg direction="in" type="a{sv}" name="hints"/>
+  </method>
+  <method name="update"><arg direction="in" type="a{sv}" name="properties"/></method>
+  <signal name="updateRequested"/>
+  <signal name="suspendRequested"/>
+  <signal name="resumeRequested"/>
+  <signal name="cancelRequested"/>
+ </interface>
+ <interface name="org.kde.kuiserver">
+  <method name="registerService"><arg direction="in" type="s"/><arg direction="in" type="s"/></method>
+  <method name="emitJobUrlsChanged"/>
+  <method name="requiresJobTracker"><arg direction="out" type="b"/></method>
+  <method name="registeredJobContacts"><arg direction="out" type="as"/></method>
+  <signal name="jobUrlsChanged"><arg type="as"/></signal>
+  <signal name="requiresJobTrackerChanged"><arg type="b"/></signal>
+ </interface>
+ <interface name="org.lowpan.Tarefas">
+  <method name="Pausar"><arg direction="in" type="s" name="id"/><arg direction="out" type="b"/></method>
+  <method name="Continuar"><arg direction="in" type="s" name="id"/><arg direction="out" type="b"/></method>
+  <method name="Cancelar"><arg direction="in" type="s" name="id"/><arg direction="out" type="b"/></method>
+  <method name="Dispensar"><arg direction="in" type="s" name="id"/><arg direction="out" type="b"/></method>
+  <method name="Listar"><arg direction="out" type="s"/></method>
+ </interface>
+</node>"""
+NO = Gio.DBusNodeInfo.new_for_xml(XML)
+IF_SERVIDOR, IF_VISAO, IF_KUISERVER, IF_NOSSA = NO.interfaces
+
+
+def _t(en, pt):
+    lang = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+    return pt if lang.startswith("pt") else en
+
+
+def tamanho(n):
+    n = float(n)
+    for un in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or un == "TB":
+            break
+        n /= 1024
+    texto = f"{n:.0f} {un}" if un == "B" else f"{n:.1f} {un}"
+    return texto.replace(".", ",") if _t(False, True) else texto
+
+
+def duracao(s):
+    s = int(s)
+    if s < 60:
+        return _t(f"{s} s", f"{s} s")
+    if s < 3600:
+        return f"{s // 60} min"
+    return f"{s // 3600} h {s % 3600 // 60:02d} min"
+
+
+def icone_do_app(desktop):
+    """Nome do ícone do app (.desktop) — o shell usa como reserva quando o tipo da tarefa não é conhecido."""
+    if not desktop:
+        return ""
+    info = _AppInfo.new(desktop if desktop.endswith(".desktop") else desktop + ".desktop")
+    if info and info.get_icon():
+        return info.get_icon().to_string()
+    return desktop
+
+
+class Tarefa:
+    def __init__(self, num, dono, desktop, caps, dicas):
+        self.id = str(num)
+        self.caminho = f"/org/lowpan/Tarefas/visao/{num}"
+        self.dono = dono                          # nome único do app no barramento (para os sinais e para vigiar)
+        self.app = desktop
+        self.icone = icone_do_app(desktop)
+        self.caps = caps
+        self.campos = {}
+        self.inicio = time.monotonic()
+        self.inicio_parede = time.time()
+        self.cancelado_pela_ilha = False
+        self.cancelando = False                   # pedido de cancelar enviado, esperando o app confirmar
+        self.pausado = False
+        self.fim = ""                             # "", "ok", "erro", "cancelado"
+        self.erro = ""
+        self.fim_em = 0.0
+        self.registro = 0
+        self.vigia = 0
+        # velocidade: média das últimas amostras (o KIO nem sempre manda "speed")
+        self._amostras = []
+        self.pid = 0                              # processo do app (para a estimativa do Ark, abaixo)
+        self.estimado = None                      # (lidos, total) pela leitura da origem
+
+    def atualizar(self, props):
+        self.campos.update(props)
+        if "suspended" in props:
+            self.pausado = bool(props["suspended"])
+        feito = self.campos.get("processedBytes")
+        if feito is not None:
+            agora = time.monotonic()
+            self._amostras = [(t, b) for t, b in self._amostras if agora - t < 4] + [(agora, int(feito))]
+
+    def velocidade(self):
+        if self.campos.get("speed") and not (self.estimado and self._sem_andamento()):
+            return int(self.campos["speed"])
+        if len(self._amostras) >= 2:
+            (t0, b0), (t1, b1) = self._amostras[0], self._amostras[-1]
+            if t1 > t0:
+                return max(0, int((b1 - b0) / (t1 - t0)))
+        return 0
+
+    def estimar(self):
+        """Ark com um arquivo só não manda andamento (percent só 100 no fim) e grava num temporário sem nome: o
+        progresso vem da posição de leitura da origem em /proc/<pid>/fdinfo (maior arquivo comum aberto só para
+        leitura, fora do sistema). None quando não dá."""
+        self.estimado = None
+        if not self.pid or self.fim:
+            return
+        melhor = None
+        base = f"/proc/{self.pid}"
+        try:
+            fds = os.listdir(f"{base}/fd")
+        except OSError:
+            return
+        for fd in fds:
+            try:
+                alvo = os.readlink(f"{base}/fd/{fd}")
+                if not alvo.startswith("/") or alvo.startswith(("/usr/", "/proc/", "/dev/", "/sys/")) \
+                        or alvo.endswith(".cache") or "(deleted)" in alvo:
+                    continue
+                st = os.stat(f"{base}/fd/{fd}")
+                if not stat.S_ISREG(st.st_mode) or st.st_size < (1 << 20):
+                    continue
+                info = dict(l.split(":", 1) for l in open(f"{base}/fdinfo/{fd}").read().splitlines() if ":" in l)
+                if int(info.get("flags", "0").strip(), 8) & os.O_ACCMODE != os.O_RDONLY:
+                    continue
+                pos = int(info.get("pos", "0").strip())
+                if melhor is None or st.st_size > melhor[1]:
+                    melhor = (min(pos, st.st_size), st.st_size)
+            except (OSError, ValueError):
+                continue
+        self.estimado = melhor
+
+    def _sem_andamento(self):
+        c = self.campos
+        return not c.get("totalBytes") and int(c.get("percent", 0) or 0) in (0, 100) and not c.get("processedFiles")
+
+    def progresso(self):
+        if self.fim == "ok":
+            return 1.0
+        if self.estimado and self._sem_andamento():
+            return self.estimado[0] / self.estimado[1]
+        c = self.campos
+        # bytes → percent → arquivos → itens. O Ark manda percent e totalFiles=1 sem processedFiles: com os arquivos antes
+        # do percent ficava em 0 % (teste do dono, 2026-11-29)
+        if c.get("totalBytes"):
+            return max(0.0, min(1.0, int(c.get("processedBytes", 0)) / int(c["totalBytes"])))
+        if "percent" in c:
+            return max(0.0, min(1.0, int(c["percent"]) / 100))
+        for feito, total in (("processedFiles", "totalFiles"), ("processedItems", "totalItems")):
+            if c.get(total) and feito in c:
+                return max(0.0, min(1.0, int(c[feito]) / int(c[total])))
+        return -1.0
+
+    def tipo(self):
+        t = str(self.campos.get("title", "")).lower()
+        # apagar antes de mover ("Removendo" contém "mov")
+        for chaves, tipo in ((("compact", "compress", "zip"), "compactar"), (("extra", "unpack", "descompact"), "extrair"),
+                             (("exclu", "delet", "remov", "lixeira", "trash"), "apagar"), (("mov",), "mover"),
+                             (("copi", "copy"), "copiar"), (("baix", "download"), "baixar")):
+            if any(k in t for k in chaves):
+                return tipo
+        return "tarefa"
+
+    def detalhe(self):
+        c = self.campos
+        if self.fim == "erro":
+            return self.erro or _t("Failed", "Falhou")
+        if self.fim == "cancelado":
+            return _t("Cancelled", "Cancelado")
+        if self.fim == "ok":
+            return _t("Done", "Concluído")
+        if self.cancelando:
+            return _t("Cancelling…", "Cancelando…")
+        partes = [_t("Paused", "Pausado")] if self.pausado else []
+        feito, total = c.get("processedBytes"), c.get("totalBytes")
+        if not total and self.estimado and self._sem_andamento():
+            feito, total = self.estimado
+        if total:
+            partes.append(_t(f"{tamanho(feito or 0)} of {tamanho(total)}", f"{tamanho(feito or 0)} de {tamanho(total)}"))
+            vel = self.velocidade()
+            if vel > 0 and int(total) > int(feito or 0) and not self.pausado:
+                partes.append(_t(f"{duracao((int(total) - int(feito or 0)) / vel)} left",
+                                 f"faltam {duracao((int(total) - int(feito or 0)) / vel)}"))
+        elif c.get("totalFiles") and "processedFiles" in c:
+            partes.append(_t(f"{c.get('processedFiles', 0)} of {c['totalFiles']} files",
+                             f"{c.get('processedFiles', 0)} de {c['totalFiles']} arquivos"))
+        elif c.get("infoMessage") and c.get("infoMessage") != c.get("title"):
+            partes.append(str(c["infoMessage"]))
+        return " · ".join(partes)
+
+    def titulo(self):
+        c = self.campos
+        t = str(c.get("title") or c.get("infoMessage") or _t("Task", "Tarefa"))
+        # KIO: "Copiando" + descriptionValue1 = origem → "Copiando foto.jpg"
+        origem = str(c.get("descriptionValue1", ""))
+        if self.app.startswith("org.kde.ark") and origem and t.split():
+            # Ark: "Compactando 53 arquivos" / "Compactando um arquivo" → "Compactando Lena.tar.gz" (o arquivo gerado)
+            t = t.split()[0]
+        if origem and len(t.split()) == 1:
+            nome = origem.rstrip("/").rsplit("/", 1)[-1]
+            if nome:
+                t = f"{t} {nome}"
+        return t
+
+    def json(self):
+        c = self.campos
+        return {
+            "id": self.id, "titulo": self.titulo(), "detalhe": self.detalhe(), "progresso": round(self.progresso(), 4),
+            "feito": int(c.get("processedBytes") or 0), "total": int(c.get("totalBytes") or 0),
+            "velocidade": self.velocidade(), "pausado": self.pausado, "tipo": self.tipo(), "app": self.app,
+            "icone": self.icone, "podePausar": bool(self.caps & CAP_PAUSAR) and not self.fim and not self.cancelando,
+            "podeCancelar": bool(self.caps & CAP_CANCELAR) and not self.fim, "fim": self.fim,
+            "origem": str(c.get("descriptionValue1", "")), "destino": str(c.get("descriptionValue2", "") or c.get("destUrl", "")),
+        }
+
+
+class Servidor:
+    def __init__(self):
+        self.conn = None
+        self.tarefas = {}
+        self.num = 0
+        self._gravar_agendado = 0
+        self.laco = GLib.MainLoop()
+
+    # ---- estado em arquivo (o shell vigia)
+    def gravar_logo(self):
+        if not self._gravar_agendado:
+            self._gravar_agendado = GLib.timeout_add(INTERVALO_MS, self._gravar)
+
+    def _tique(self):
+        """Tarefas que o app não atualiza (Ark com um arquivo): reestima e regrava 2× por segundo."""
+        estimadas = [t for t in self.tarefas.values() if t.pid and not t.fim]
+        for t in estimadas:
+            antes = t.estimado
+            t.estimar()
+            if t.estimado != antes:
+                if t.estimado:
+                    agora = time.monotonic()
+                    t._amostras = [(a, b) for a, b in t._amostras if agora - a < 4] + [(agora, t.estimado[0])]
+                self.gravar_logo()
+        return True
+
+    def _gravar(self):
+        self._gravar_agendado = 0
+        agora = time.monotonic()
+        for t in [t for t in self.tarefas.values() if t.fim and agora - t.fim_em > FICA_MS / 1000]:
+            self._tirar(t)
+        dados = {"tarefas": [t.json() for t in sorted(self.tarefas.values(), key=lambda t: t.inicio)]}
+        tmp = ESTADO.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dados, ensure_ascii=False))
+        os.replace(tmp, ESTADO)
+        if any(t.fim for t in self.tarefas.values()):
+            self.gravar_logo()          # volta para tirar as terminadas na hora
+        return False
+
+    def _tirar(self, t):
+        self.tarefas.pop(t.id, None)
+        if t.registro:
+            self.conn.unregister_object(t.registro)
+        if t.vigia:
+            Gio.bus_unwatch_name(t.vigia)
+
+    # ---- protocolo do KDE
+    def chamada(self, conn, remetente, caminho, iface, metodo, params, inv):
+        try:
+            if iface == "org.kde.JobViewServerV2" and metodo == "requestView":
+                desktop, caps, _dicas = params.unpack()
+                self.num += 1
+                t = Tarefa(self.num, remetente, desktop, caps, _dicas)
+                if desktop.startswith("org.kde.ark"):
+                    try:
+                        t.pid = conn.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                                               "GetConnectionUnixProcessID", GLib.Variant("(s)", (remetente,)),
+                                               GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+                    except GLib.Error:
+                        t.pid = 0
+                t.registro = conn.register_object(t.caminho, IF_VISAO, self.chamada, None, None)
+                t.vigia = Gio.bus_watch_name_on_connection(conn, remetente, Gio.BusNameWatcherFlags.NONE, None,
+                                                           lambda *_a, tid=t.id: self._app_sumiu(tid))
+                self.tarefas[t.id] = t
+                self.gravar_logo()
+                inv.return_value(GLib.Variant("(o)", (t.caminho,)))
+                return
+            if iface == "org.kde.JobViewV3":
+                t = self._por_caminho(caminho)
+                if t and metodo == "update":
+                    props = params.unpack()[0]
+                    if os.environ.get("LOWPAN_DEPURAR") and set(props) - set(t.campos):
+                        print(f"lowpan-tarefas: {t.app} {t.id} campos novos: {props}", file=sys.stderr, flush=True)
+                    t.atualizar(props)
+                    self.gravar_logo()
+                elif t and metodo == "terminate":
+                    codigo, msg, _ = params.unpack()
+                    if os.environ.get("LOWPAN_DEPURAR"):
+                        print(f"lowpan-tarefas: {t.id} terminou com {codigo} {msg!r}", file=sys.stderr, flush=True)
+                    self._terminar(t, "ok" if codigo == 0 else "cancelado" if codigo == 1 else "erro", msg)
+                inv.return_value(None)
+                return
+            if iface == "org.kde.kuiserver":
+                if metodo == "requiresJobTracker":
+                    inv.return_value(GLib.Variant("(b)", (False,)))      # nós mostramos: o app não abre janela
+                elif metodo == "registeredJobContacts":
+                    inv.return_value(GLib.Variant("(as)", ([],)))
+                else:                                                    # registerService (obsoleto), emitJobUrlsChanged
+                    if metodo == "emitJobUrlsChanged":
+                        self._urls()
+                    inv.return_value(None)
+                return
+            if iface == "org.lowpan.Tarefas":
+                if metodo == "Listar":
+                    inv.return_value(GLib.Variant("(s)", (json.dumps([t.json() for t in self.tarefas.values()]),)))
+                    return
+                ok = self.acao(metodo, params.unpack()[0])
+                inv.return_value(GLib.Variant("(b)", (ok,)))
+                return
+            inv.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", metodo)
+        except Exception as e:
+            inv.return_dbus_error("org.lowpan.Tarefas.Erro", str(e))
+
+    @staticmethod
+    def _caminho_de(valor):
+        v = str(valor or "")
+        if v.startswith("file://"):
+            return Gio.File.new_for_uri(v).get_path() or ""
+        return v if v.startswith("/") else ""
+
+    def _limpar_parcial(self, campos, inicio):
+        """Apaga SÓ o arquivo que estava sendo copiado quando a ilha cancelou: criado depois do início da tarefa,
+        arquivo comum (não link, não pasta) e menor que a origem. Os que já terminaram ficam (como no Nautilus)."""
+        origem = self._caminho_de(campos.get("descriptionValue1"))
+        destino = self._caminho_de(campos.get("descriptionValue2")) or self._caminho_de(campos.get("destUrl"))
+        if not destino:
+            return
+        if os.path.isdir(destino) and not os.path.islink(destino) and origem:
+            destino = os.path.join(destino, os.path.basename(origem.rstrip("/")))
+        tam_origem = -1
+        try:
+            if origem and os.path.isfile(origem):
+                tam_origem = os.stat(origem).st_size
+        except OSError:
+            pass
+        for p in (destino + ".part", destino):
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode) or st.st_ctime < inicio - 2:
+                continue
+            if tam_origem >= 0 and st.st_size >= tam_origem:
+                continue          # cópia completa: não é parcial
+            if tam_origem < 0 and not p.endswith(".part"):
+                continue          # sem a origem para comparar, só o .part do KIO
+            try:
+                os.unlink(p)
+                print(f"lowpan-tarefas: parcial apagado: {p}", file=sys.stderr)
+            except OSError as e:
+                print(f"lowpan-tarefas: não apaguei {p}: {e}", file=sys.stderr)
+
+    def _urls(self):
+        """Destinos das tarefas em andamento (o Dolphin marca as pastas que estão recebendo arquivos)."""
+        urls = [t.json()["destino"] for t in self.tarefas.values() if not t.fim and t.json()["destino"]]
+        self.conn.emit_signal(None, "/JobViewServer", "org.kde.kuiserver", "jobUrlsChanged",
+                              GLib.Variant("(as)", (urls,)))
+
+    def _por_caminho(self, caminho):
+        return next((t for t in self.tarefas.values() if t.caminho == caminho), None)
+
+    def _terminar(self, t, fim, erro=""):
+        if t.fim:
+            return
+        t.fim, t.erro, t.fim_em = fim, erro, time.monotonic()
+        if fim == "cancelado" and t.cancelado_pela_ilha:
+            # o KIO para a cópia e deixa o arquivo pela metade (no Plasma também); o processo de cópia ainda pode
+            # estar fechando o arquivo: limpa um pouco depois
+            campos = dict(t.campos)
+            GLib.timeout_add(1500, lambda: self._limpar_parcial(campos, t.inicio_parede) and False)
+        if t.vigia:
+            Gio.bus_unwatch_name(t.vigia)
+            t.vigia = 0
+        self.gravar_logo()
+
+    def _app_sumiu(self, tid):
+        t = self.tarefas.get(tid)
+        if t and not t.fim:
+            self._terminar(t, "erro", _t("The app closed", "O app fechou"))
+
+    # ---- pedidos da ilha
+    def acao(self, metodo, tid):
+        t = self.tarefas.get(tid)
+        if not t:
+            return False
+        if metodo == "Dispensar":
+            self._tirar(t)
+            self.gravar_logo()
+            return True
+        if t.fim:
+            return False
+        sinal = {"Pausar": "suspendRequested", "Continuar": "resumeRequested", "Cancelar": "cancelRequested"}[metodo]
+        if metodo == "Cancelar":
+            t.cancelado_pela_ilha = True
+            t.cancelando = True
+            self.gravar_logo()
+            # o app às vezes demora ou perde o pedido (Dolphin gravando na pasta compartilhada da VM, 2026-11-30):
+            # sem confirmação em 4 s, pede de novo (no máximo 3 vezes)
+            def insistir(n=[0]):
+                if t.fim or t.id not in self.tarefas or n[0] >= 3:
+                    return False
+                n[0] += 1
+                if os.environ.get("LOWPAN_DEPURAR"):
+                    print(f"lowpan-tarefas: {t.id} sem confirmação: cancelar de novo ({n[0]})", file=sys.stderr, flush=True)
+                self.conn.emit_signal(None, t.caminho, "org.kde.JobViewV3", "cancelRequested", None)
+                return True
+            GLib.timeout_add(4000, insistir)
+        if metodo in ("Pausar", "Continuar") and not t.caps & CAP_PAUSAR:
+            return False
+        if metodo == "Cancelar" and not t.caps & CAP_CANCELAR:
+            return False
+        if metodo == "Cancelar" and t.pausado and t.caps & CAP_PAUSAR:
+            # cópia do KIO pausada só atendia o cancelamento ~10 s depois (teste no Dolphin, 2026-11-29): continua antes
+            self.conn.emit_signal(None, t.caminho, "org.kde.JobViewV3", "resumeRequested", None)
+        if os.environ.get("LOWPAN_DEPURAR"):
+            print(f"lowpan-tarefas: {t.id} pedido {metodo} (pausado={t.pausado})", file=sys.stderr, flush=True)
+        # em difusão, como o plasmashell (o proxy do KIO escuta o caminho da visão)
+        self.conn.emit_signal(None, t.caminho, "org.kde.JobViewV3", sinal, None)
+        if metodo in ("Pausar", "Continuar"):
+            # o app confirma com "suspended" no update; marca já para a ilha responder ao clique na hora
+            t.pausado = metodo == "Pausar"
+            self.gravar_logo()
+        return True
+
+    # ---- subida
+    def ao_ter_conexao(self, conn, _nome):
+        self.conn = conn
+        conn.register_object("/JobViewServer", IF_SERVIDOR, self.chamada, None, None)
+        conn.register_object("/JobViewServer", IF_KUISERVER, self.chamada, None, None)
+        conn.register_object(CAMINHO_NOSSO, IF_NOSSA, self.chamada, None, None)
+
+    def nome_perdido(self, _conn, nome):
+        # outro já tem o nome (ex.: plasmashell, na troca para o Plasma): sai
+        print(f"lowpan-tarefas: sem o nome {nome}; saindo", file=sys.stderr)
+        self.laco.quit()
+
+    def rodar(self):
+        self._gravar()
+        Gio.bus_own_name(Gio.BusType.SESSION, NOME_KDE, Gio.BusNameOwnerFlags.NONE,
+                         self.ao_ter_conexao, None, self.nome_perdido)
+        Gio.bus_own_name(Gio.BusType.SESSION, NOME_KUISERVER, Gio.BusNameOwnerFlags.NONE, None, None, None)
+        Gio.bus_own_name(Gio.BusType.SESSION, NOME_NOSSO, Gio.BusNameOwnerFlags.NONE, None, None, None)
+        GLib.timeout_add(500, self._tique)
+        for s in (2, 15):
+            _sinal_unix(GLib.PRIORITY_DEFAULT, s, self.laco.quit)
+        self.laco.run()
+        ESTADO.unlink(missing_ok=True)
+        return 0
+
+
+def cliente(acao, tid=""):
+    metodo = {"pausar": "Pausar", "continuar": "Continuar", "cancelar": "Cancelar", "dispensar": "Dispensar",
+              "listar": "Listar"}[acao]
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    args = None if metodo == "Listar" else GLib.Variant("(s)", (tid,))
+    try:
+        r = bus.call_sync(NOME_NOSSO, CAMINHO_NOSSO, "org.lowpan.Tarefas", metodo, args, None,
+                          Gio.DBusCallFlags.NONE, 3000, None).unpack()[0]
+    except GLib.Error as e:
+        print(f"lowpan-tarefas: {e.message}", file=sys.stderr)
+        return 1
+    if metodo == "Listar":
+        print(json.dumps(json.loads(r), ensure_ascii=False, indent=1))
+        return 0
+    return 0 if r else 1
+
+
+def main(argv):
+    if not argv:
+        return Servidor().rodar()
+    if argv[0] == "listar":
+        return cliente("listar")
+    if argv[0] in ("pausar", "continuar", "cancelar", "dispensar") and len(argv) == 2:
+        return cliente(argv[0], argv[1])
+    print(__doc__.split("Uso:")[1].strip(), file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -9,4 +9,8 @@ set -u
 if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "$XDG_RUNTIME_DIR" ]]; then
     printf 'iris %s\n' "${XDG_SESSION_ID:-}" > "$XDG_RUNTIME_DIR/lowpan-sessao" 2>/dev/null || true
 fi
-exec /usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland
+# Arch: /usr/lib; Fedora: /usr/libexec (2026-11-27, §23 F4). Sem nenhum dos dois, o startplasma direto.
+for d in /usr/lib /usr/libexec; do
+    [[ -x $d/plasma-dbus-run-session-if-needed ]] && exec "$d/plasma-dbus-run-session-if-needed" /usr/bin/startplasma-wayland
+done
+exec /usr/bin/startplasma-wayland

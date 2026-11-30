@@ -132,6 +132,12 @@ status() {   # sai 1 se faltar algo (install.sh plano)
              "$APPS/org.gnome.Nautilus.desktop" "$DBUS/org.gnome.Nautilus.service" "$DBUS/org.freedesktop.FileManager1.service"; do
         if [[ -e "$i" ]]; then echo "ok       $i"; else echo "$(t "missing" "falta")    $i"; falta=1; fi
     done
+    # os arquivos que o montar_tema copia do projeto: mudou no projeto (atualização) → refazer (2026-11-29: o tema da
+    # VM ficou com o gtk.css antigo porque o status só via se existia)
+    for i in gtk.css gtk-dark.css animacao.css cores-breeze.css; do
+        if [[ -f "$TEMA/gtk-4.0/$i" ]] && cmp -s "$SRC/tema/$i" "$TEMA/gtk-4.0/$i"; then :
+        else echo "$(t "outdated" "desatual.") $TEMA/gtk-4.0/$i"; falta=1; fi
+    done
     if [[ -f "$GTK4" ]] && grep -qF "$MARCA" "$GTK4"; then echo "ok       $GTK4"
     else echo "$(t "missing" "falta")    $(t "block in" "bloco em") $GTK4"; falta=1; fi
     return $falta

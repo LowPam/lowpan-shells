@@ -19,7 +19,7 @@ ContentPage {
     readonly property bool gsrRecording: CompositorService.isKWin
     // Com o Spectacle como ferramenta de captura (§18), recorte/OCR do LowPan não são usados (como na página Capturas).
     readonly property bool spectacleCaptures: CompositorService.isKWin
-        && String(Config.options?.lowpan?.captureTool ?? "spectacle") !== "inir"
+        && String(Config.options?.lowpan?.captureTool ?? "inir") !== "inir"
 
     function activateSettingsSearchSection(section: string): bool {
         const label = String(section || "").toLowerCase().trim()

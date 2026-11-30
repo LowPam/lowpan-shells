@@ -1,5 +1,6 @@
 # ~/.zshrc do LowPan Shells (perfil "pessoal") — feito a partir do zshrc do dono, só com o que vale em qualquer
-# máquina: prompt starship, sugestões e cores dos plugins (pacotes do Arch), histórico do atuin e o fastfetch no kitty.
+# máquina: prompt starship, sugestões e cores dos plugins (pacotes do Arch ou do Fedora), histórico do atuin e o
+# fastfetch no kitty.
 # O instalador só cria este arquivo se a conta não tiver um ~/.zshrc. Depois ele o MANTÉM igual ao do projeto (troca
 # no instalar/atualizar se o projeto mudou, pela 1ª linha acima) — os seus ajustes vão em ~/.zshrc.local.
 
@@ -13,9 +14,16 @@ export PATH="$HOME/.local/bin:$PATH"
 
 command -v starship >/dev/null && eval "$(starship init zsh)"
 
+# plugins do zsh: no Arch em /usr/share/zsh/plugins/<nome>/, no Fedora em /usr/share/<nome>/
+_lp_plugin() {
+    local d
+    for d in /usr/share/zsh/plugins/$1 /usr/share/$1; do
+        [[ -r $d/$1.zsh ]] && { source $d/$1.zsh; return 0; }
+    done
+    return 0
+}
 # ordem importa: syntax-highlighting sempre por último
-[[ -r /usr/share/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh ]] \
-    && source /usr/share/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh
+_lp_plugin zsh-autosuggestions
 # atuin na seta para cima e no Ctrl+R, como na máquina do dono (2026-11-22: ele prefere assim; numa conta nova a
 # lista começa vazia e vai enchendo com o uso)
 # O `atuin history end` de depois de cada comando roda no primeiro plano do terminal por uma fração de segundo (mais
@@ -23,8 +31,7 @@ command -v starship >/dev/null && eval "$(starship init zsh)"
 # setsid -f o tira do grupo do terminal; se uma versão futura mudar o texto, o sed não casa e fica como era.
 command -v atuin >/dev/null && eval "$(atuin init zsh \
     | sed 's/(\([A-Z_=a-z]* \)\{0,1\}atuin history end \(.*\) &)/(\1setsid -f atuin history end \2)/')"
-[[ -r /usr/share/zsh/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh ]] \
-    && source /usr/share/zsh/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
+_lp_plugin zsh-syntax-highlighting
 
 # fastfetch só no kitty: ao abrir, no clear e no Ctrl+L. O lowpan-fastfetch (link do instalador) encolhe as caixas
 # ╭───╮ para a largura do terminal; sem ele, o fastfetch direto.
@@ -67,9 +74,15 @@ if [[ "$TERM" == *kitty* || -n "$KITTY_WINDOW_ID" ]]; then
     }
 fi
 
-alias up='sudo pacman -Syu'
-alias install='sudo pacman -S'
-alias remove='sudo pacman -Rns'
+if command -v dnf >/dev/null; then
+    alias up='sudo dnf upgrade'
+    alias install='sudo dnf install'
+    alias remove='sudo dnf remove'
+else
+    alias up='sudo pacman -Syu'
+    alias install='sudo pacman -S'
+    alias remove='sudo pacman -Rns'
+fi
 alias c='clear'
 alias q='exit'
 

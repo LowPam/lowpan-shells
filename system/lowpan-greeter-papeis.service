@@ -1,0 +1,11 @@
+# LowPan Shells — copia o papel de parede do LowPan e o do Plasma para a tela de login (cada sessão com o seu fundo).
+# Lógica: system/lowpan-greeter-papeis. Roda no login e quando o .path vê um dos papéis mudar.
+[Unit]
+Description=LowPan Shells: papéis de parede da tela de login
+
+[Service]
+Type=oneshot
+ExecStart=%h/.config/quickshell/lowpan-shells/../system/lowpan-greeter-papeis
+
+[Install]
+WantedBy=plasma-workspace.target

@@ -91,4 +91,5 @@ singleton WorldClock 1.0 WorldClock.qml
 singleton YtMusic 1.0 YtMusic.qml
 singleton IrisAppCatalog 1.0 IrisAppCatalog.qml
 singleton LowPanInfo 1.0 LowPanInfo.qml
+singleton LowPanTarefas 1.0 LowPanTarefas.qml
 singleton KWinCube 1.0 KWinCube.qml

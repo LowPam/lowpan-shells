@@ -713,7 +713,7 @@ Singleton {
                 // Ferramenta de captura no KWin (exclusiva): "spectacle" = tudo vai para o Spectacle;
                 // "inir" = seletor do iNiR (recorte/OCR/pesquisa/gravação) com imagem do KWin ScreenShot2.
                 // Trocar pelas Configurações também move os atalhos (lowpan-shells-shortcuts capture …).
-                property string captureTool: "spectacle"
+                property string captureTool: "inir"
                 // Dois cliques no Nautilus num arquivo/app que abre outro programa → o Nautilus minimiza
                 // (services/KWinFilesMinimize.qml; pastas não contam). Só no KWin.
                 property bool filesMinimizeOnOpen: true
@@ -3355,6 +3355,12 @@ Singleton {
                 // Remember the snip action/shape picked in the overlay toolbar,
                 // so the screenshot keybind reopens with the same choice.
                 property bool rememberSnipChoice: true
+                // LowPan Shells: soltar o mouse deixa o recorte ajustável (alças, mover, setas); Enter/✓ captura
+                property bool adjustBeforeCapture: true
+                // LowPan Shells: prévia flutuante depois de capturar (desligada = notificação, como antes)
+                property JsonObject preview: JsonObject {
+                    property bool enable: true
+                }
                 // Tesseract language expression. "auto" follows the session locale;
                 // explicit values may combine installed models with +.
                 property string ocrLanguage: "auto"
@@ -3393,6 +3399,8 @@ Singleton {
                     // Use the in-shell native annotation editor for the Edit action
                     // instead of the external swappy/satty tools.
                     property bool useNativeEditor: true
+                    // LowPan Shells: cor personalizada do editor (bolinha de paleta), "" = nenhuma ainda
+                    property string customColor: ""
                 }
                 property string savePath: "" // Empty = use XDG Pictures/Screenshots
                 property string screenshotNameFormat: "ss-%Y%m%d-%H%M%S" // date(1) format for screenshot filenames (without extension)

@@ -12,7 +12,7 @@
 #   pkexec lowpan-greeter papel    copia o papel de parede atual do LowPan do usuário para a tela de login
 #                                  (§21.97; botão em Configurações › Tela de login; o usuário vem do PKEXEC_UID/SUDO_USER)
 #
-#   --raiz DIR   (em qualquer subcomando) prefixa todos os caminhos com DIR e não chama systemctl/pacman nem
+#   --raiz DIR   (em qualquer subcomando) prefixa todos os caminhos com DIR e não chama systemctl/gerenciador de pacotes nem
 #                chown: só para testar o script numa pasta temporária.
 #
 # Emergência (tela de login quebrada): Ctrl+Alt+F3, entre no terminal e rode
@@ -35,6 +35,15 @@ SIMULAR=0; [[ -n "$RAIZ" ]] && SIMULAR=1
 
 ESTE="$(readlink -f "${BASH_SOURCE[0]}")"
 PROJETO="$(cd "$(dirname "$ESTE")/.." && pwd)"
+# camada de distro (pkg_*: pacman/dnf, §23 F1): a cópia instalada em /usr/lib/lowpan-greeter usa a que vai ao lado
+# dela (distro/) — é ela que roda o "desfazer" de emergência, sem o projeto (2026-11-28: procurava em /usr/lib/install)
+if [[ -f "$(dirname "$ESTE")/distro/comum.sh" ]]; then
+    # shellcheck source=/dev/null
+    . "$(dirname "$ESTE")/distro/comum.sh"
+else
+    # shellcheck source=../install/distro/comum.sh
+    . "$PROJETO/install/distro/comum.sh"
+fi
 
 R() { printf '%s%s' "$RAIZ" "$1"; }   # caminho real (com a raiz de teste)
 LIB=/usr/lib/lowpan-greeter
@@ -43,8 +52,36 @@ DADOS=/var/lib/lowpan-greeter
 ETC=/etc/lowpan-greeter
 GREETD_TOML=/etc/greetd/config.toml
 PAM=/etc/pam.d/greetd
+PAM_DISTRO=/usr/lib/pam.d/greetd   # Fedora: o PAM do pacote fica aqui; /etc/pam.d/greetd só se alguém sobrepuser
+PAM_NOSSO="$ETC/pam-criado-pelo-lowpan"   # existe = o /etc/pam.d/greetd foi criado por nós (o desfazer apaga)
 SESSOES=/usr/share/wayland-sessions
 BAK=".lowpan-bak"
+# usuário da tela de login: "greeter" no Arch, "greetd" no Fedora (o do pacote; §23 F6)
+usuario_greeter() {
+    if [[ $SIMULAR == 1 ]] || getent passwd greeter >/dev/null; then echo greeter
+    elif getent passwd greetd >/dev/null; then echo greetd
+    else echo greeter; fi
+}
+# SELinux (Fedora): o greetd roda em xdm_t; o lançador precisa ser executável por ele (bin_t) e a pasta de dados
+# gravável (xdm_var_lib_t, o mesmo da /var/lib/greetd). Regras próprias no semanage, desfeitas no desfazer --tudo.
+selinux_ligado() { [[ $SIMULAR == 0 ]] && command -v selinuxenabled >/dev/null && selinuxenabled && command -v semanage >/dev/null; }
+SELINUX_REGRAS=("bin_t|$LIB(/.*)?" "xdm_var_lib_t|$DADOS(/.*)?")
+selinux_aplicar() {
+    selinux_ligado || return 0
+    local regra tipo caminho
+    for regra in "${SELINUX_REGRAS[@]}"; do
+        tipo="${regra%%|*}"; caminho="${regra#*|}"
+        semanage fcontext -a -t "$tipo" "$caminho" 2>/dev/null || semanage fcontext -m -t "$tipo" "$caminho"
+    done
+    restorecon -RF "$LIB" "$DADOS" "$TELA" "$ETC" "$SESSOES"
+    msg "• SELinux: $LIB = bin_t, $DADOS = xdm_var_lib_t (semanage fcontext + restorecon)"
+}
+selinux_desfazer() {
+    selinux_ligado || return 0
+    local regra
+    for regra in "${SELINUX_REGRAS[@]}"; do semanage fcontext -d "${regra#*|}" 2>/dev/null || true; done
+    msg "• SELinux: regras do LowPan removidas"
+}
 
 msg() { printf '%s\n' "$*"; }
 sistema() {   # comandos que mexem no sistema: em --raiz só mostra
@@ -134,12 +171,13 @@ copiar_papel() {
 
 cmd_instalar() {
     precisa_root
-    if [[ $SIMULAR == 0 ]] && ! pacman -Qq greetd >/dev/null 2>&1; then
-        msg "O greetd não está instalado. Rode antes: sudo pacman -S greetd"; exit 1
+    if [[ $SIMULAR == 0 ]] && ! pkg_tem greetd; then
+        msg "O greetd não está instalado. Rode antes: $(pkg_cmd_instalar greetd)"; exit 1
     fi
     [[ -f "$PROJETO/greeter/shell.qml" ]] || { msg "Não achei $PROJETO/greeter/shell.qml (rode a partir do projeto)."; exit 1; }
-    local usuario="${SUDO_USER:-${USER:-}}"
+    local usuario="${SUDO_USER:-${USER:-}}" greeter
     [[ "$usuario" == root ]] && usuario=""
+    greeter="$(usuario_greeter)"
 
     msg "• Tela → $TELA"
     rm -rf "$(R $TELA)"
@@ -149,6 +187,8 @@ cmd_instalar() {
     msg "• Sessões, lançador e este script → $LIB"
     mkdir -p "$(R $LIB)" "$(R $SESSOES)"
     install -m 755 "$PROJETO/system/lowpan-sessao-iris" "$PROJETO/system/lowpan-sessao-plasma" "$ESTE" "$(R $LIB)/"
+    rm -rf "$(R $LIB)/distro"; mkdir -p "$(R $LIB)/distro"
+    install -m 644 "$PROJETO"/install/distro/{comum.sh,arch.sh,fedora.sh,fedora.map,binarios.tsv} "$(R $LIB)/distro/"
     install -m 644 "$PROJETO/system/lowpan-iris.desktop" "$PROJETO/system/lowpan-plasma.desktop" "$(R $SESSOES)/"
 
     local layout variante
@@ -182,7 +222,15 @@ EOF
     mkdir -p "$(R $DADOS)"/{config,cache,state,data}
     local destino="" tela_principal=""
     copiar_papel "$usuario"
-    sistema chown -R greeter:greeter "$(R $DADOS)"
+    sistema chown -R "$greeter:$greeter" "$(R $DADOS)"
+    # Papel de cada ambiente (2026-11-29): pasta do próprio usuário, onde a sessão dele copia o papel do LowPan e o
+    # do Plasma sem senha (system/lowpan-greeter-papeis); a tela lê (755/644) e troca o fundo com a sessão escolhida.
+    if [[ -n "$usuario" ]]; then
+        mkdir -p "$(R $DADOS)/papeis/$usuario"
+        chmod 755 "$(R $DADOS)/papeis" "$(R $DADOS)/papeis/$usuario"
+        sistema chown "$usuario:" "$(R $DADOS)/papeis/$usuario"
+        msg "  papéis por ambiente: $DADOS/papeis/$usuario (do usuário $usuario)"
+    fi
 
     msg "• Configuração → $ETC/config.json"
     mkdir -p "$(R $ETC)"
@@ -210,16 +258,25 @@ vt = 1
 
 [default_session]
 command = "$LIB/iniciar"
-user = "greeter"
+user = "$greeter"
 EOF
 
     msg "• PAM → $PAM (KWallet abre com a senha do login)"
     if [[ -f "$(R $PAM)" ]]; then
-        [[ -f "$(R $PAM)$BAK" ]] || cp -p "$(R $PAM)" "$(R $PAM)$BAK"
+        [[ -f "$(R $PAM)$BAK" || -f "$(R $PAM_NOSSO)" ]] || cp -p "$(R $PAM)" "$(R $PAM)$BAK"
         if pam_tem_kwallet "$(R $PAM)"; then msg "  já tinha o pam_kwallet5"; else pam_acrescentar_kwallet "$(R $PAM)"; fi
+    elif [[ -f "$(R $PAM_DISTRO)" ]]; then
+        # Fedora: o PAM do pacote (em /usr/lib/pam.d) já traz o KWallet; se não trouxer, uma cópia nossa em /etc
+        if pam_tem_kwallet "$(R $PAM_DISTRO)"; then msg "  o PAM da distribuição ($PAM_DISTRO) já tem o pam_kwallet5"
+        else
+            cp -p "$(R $PAM_DISTRO)" "$(R $PAM)"; : > "$(R $PAM_NOSSO)"
+            pam_acrescentar_kwallet "$(R $PAM)"; msg "  cópia de $PAM_DISTRO com o pam_kwallet5 (apagada no desfazer)"
+        fi
     else
         msg "  AVISO: $PAM não existe (o pacote greetd instala esse arquivo)."
     fi
+
+    selinux_aplicar
 
     msg ""
     msg "Instalado. O gerenciador de login ainda é o de antes ($(gerenciador_ativo || true)). Para trocar: sudo $LIB/lowpan-greeter ativar (vale no próximo boot)."
@@ -262,7 +319,9 @@ cmd_desfazer() {
     fi
     if [[ -f "$(R $GREETD_TOML)$BAK" ]]; then mv -f "$(R $GREETD_TOML)$BAK" "$(R $GREETD_TOML)"; msg "• $GREETD_TOML restaurado"; fi
     if [[ -f "$(R $PAM)$BAK" ]]; then mv -f "$(R $PAM)$BAK" "$(R $PAM)"; msg "• $PAM restaurado"; fi
+    if [[ -f "$(R $PAM_NOSSO)" ]]; then rm -f "$(R $PAM)" "$(R $PAM_NOSSO)"; msg "• $PAM (cópia nossa) apagado"; fi
     if [[ $TUDO == 1 ]]; then
+        selinux_desfazer
         rm -rf "$(R $TELA)" "$(R $LIB)" "$(R $DADOS)" "$(R $ETC)"
         rm -f "$(R $SESSOES)/lowpan-iris.desktop" "$(R $SESSOES)/lowpan-plasma.desktop"
         msg "• tela, lançador e sessões apagados"
@@ -278,6 +337,8 @@ cmd_sessoes() {
     precisa_root
     mkdir -p "$(R $LIB)" "$(R $SESSOES)"
     install -m 755 "$PROJETO/system/lowpan-sessao-iris" "$PROJETO/system/lowpan-sessao-plasma" "$ESTE" "$(R $LIB)/"
+    rm -rf "$(R $LIB)/distro"; mkdir -p "$(R $LIB)/distro"
+    install -m 644 "$PROJETO"/install/distro/{comum.sh,arch.sh,fedora.sh,fedora.map,binarios.tsv} "$(R $LIB)/distro/"
     install -m 644 "$PROJETO/system/lowpan-iris.desktop" "$PROJETO/system/lowpan-plasma.desktop" "$(R $SESSOES)/"
     msg "• Sessões LowPan e Plasma → $SESSOES (aparecem no menu de sessões do gerenciador de login atual)"
 }
@@ -286,12 +347,15 @@ cmd_status() {
     local ativo
     ativo="$(gerenciador_ativo)"
     msg "gerenciador de login : ${ativo:-nenhum}"
-    msg "greetd instalado     : $([[ $SIMULAR == 1 ]] && echo '(simulado)' || { pacman -Qq greetd >/dev/null 2>&1 && echo sim || echo não; })"
+    msg "greetd instalado     : $([[ $SIMULAR == 1 ]] && echo '(simulado)' || { pkg_tem greetd && echo sim || echo não; })"
     # "sim" só com a cópia igual à do projeto (2026-11-23: a sessão renomeada para LowPan não era reinstalada)
     msg "tela instalada       : $([[ -f "$(R $TELA)/shell.qml" ]] && diff -rq "$PROJETO/greeter" "$(R $TELA)" >/dev/null 2>&1 && echo sim || echo não)"
     msg "lançador             : $([[ -x "$(R $LIB)/iniciar" ]] && echo sim || echo não)"
     msg "greetd → tela LowPan : $(grep -q "$LIB/iniciar" "$(R $GREETD_TOML)" 2>/dev/null && echo sim || echo não)"
-    msg "PAM com KWallet      : $([[ -f "$(R $PAM)" ]] && pam_tem_kwallet "$(R $PAM)" && echo sim || echo não)"
+    msg "PAM com KWallet      : $({ [[ -f "$(R $PAM)" ]] && pam_tem_kwallet "$(R $PAM)"; } || { [[ ! -f "$(R $PAM)" && -f "$(R $PAM_DISTRO)" ]] && pam_tem_kwallet "$(R $PAM_DISTRO)"; } && echo sim || echo não)"
+    if selinux_ligado; then
+        msg "SELinux (lançador)   : $(ls -Zd "$LIB" 2>/dev/null | grep -q ':bin_t:' && echo sim || echo não)"
+    fi
     msg "sessões LowPan/Plasma : $([[ -x "$(R $LIB)/lowpan-sessao-iris" ]] && cmp -s "$PROJETO/system/lowpan-iris.desktop" "$(R $SESSOES)/lowpan-iris.desktop" && cmp -s "$PROJETO/system/lowpan-plasma.desktop" "$(R $SESSOES)/lowpan-plasma.desktop" && echo sim || echo não)"
 }
 
@@ -305,7 +369,8 @@ cmd_papel() {
     [[ -n "$usuario" && "$usuario" != root ]] || { msg "Não sei de qual usuário pegar o papel (rode com pkexec ou sudo)."; exit 1; }
     copiar_papel "$usuario"
     [[ -n "$destino" ]] || exit 1
-    sistema chown greeter:greeter "$(R "$destino")"
+    sistema chown "$(usuario_greeter):$(usuario_greeter)" "$(R "$destino")"
+    if selinux_ligado; then restorecon -F "$destino"; fi
     python3 - "$(R $ETC)/config.json" "$destino" <<'PY'
 import json, sys
 caminho, papel = sys.argv[1:3]

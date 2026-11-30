@@ -4,6 +4,7 @@
   lowpan-shells-capture status               mostra a ferramenta ativa e os atalhos
   lowpan-shells-capture inir [--keep-config]       iNiR captura; teclas do Spectacle tomadas
   lowpan-shells-capture spectacle [--keep-config]  Spectacle captura; teclas devolvidas
+  lowpan-shells-capture sessao [--verificar]       teclas conforme a sessão (login; lowpan-captura-sessao.service)
 
 Modo iNiR: as teclas de todas as ações do Spectacle são guardadas em
 ~/.local/state/lowpan-shells/spectacle-shortcuts.json e zeradas; no lugar entram os atalhos
@@ -11,6 +12,10 @@ Modo iNiR: as teclas de todas as ações do Spectacle são guardadas em
 que chamam `qs -c lowpan-shells ipc call region …`. Modo Spectacle: os atalhos do LowPan saem e
 as teclas guardadas voltam exatamente como estavam.
 --keep-config: não grava lowpan.captureTool no config.json (as Configurações do shell já gravaram).
+
+Por sessão (2026-11-29, decisão do dono): as teclas do kglobalaccel valem nas duas sessões, então o "sessao" acerta no
+login — sessão LowPan = a escolha do config.json (padrão "inir", o capturador do LowPan); sessão Plasma = Spectacle
+sempre, sem mexer na escolha gravada. --verificar: só confere (sai 0 se já está certo, 1 se não).
 """
 import json
 import os
@@ -33,6 +38,7 @@ USAGE_EN = """LowPan Shells — one capture tool at a time: Spectacle OR iNiR.
   lowpan-shells-capture status                     shows the active tool and the shortcuts
   lowpan-shells-capture inir [--keep-config]       iNiR captures; Spectacle's keys are taken
   lowpan-shells-capture spectacle [--keep-config]  Spectacle captures; keys given back
+  lowpan-shells-capture sessao [--verificar]       keys for this session (LowPan = the saved choice, Plasma = Spectacle)
 
 --keep-config: don't write lowpan.captureTool to config.json (the shell's Settings already did).
 """
@@ -64,8 +70,34 @@ SHORTCUTS = [
 
 NO_AUTOLOADING, SET_PRESENT = 4, 2
 
-kga = dbus.Interface(dbus.SessionBus().get_object("org.kde.kglobalaccel", "/kglobalaccel"),
-                     "org.kde.KGlobalAccel")
+class _KGA:
+    """kglobalaccel só quando usado (2026-11-29): no login o "sessao" roda logo depois do KWin, que o hospeda no
+    Plasma 6 e o publica um pouco depois — conectar na importação falhava ("not activatable") e as teclas ficavam com
+    o LowPan na sessão Plasma (VM Fedora)."""
+    _i = None
+
+    def __getattr__(self, name):
+        if _KGA._i is None:
+            _KGA._i = dbus.Interface(dbus.SessionBus().get_object("org.kde.kglobalaccel", "/kglobalaccel"),
+                                     "org.kde.KGlobalAccel")
+        return getattr(_KGA._i, name)
+
+
+kga = _KGA()
+
+
+def esperar_kglobalaccel(segundos=40):
+    import time
+    bus = dbus.SessionBus()
+    fim = time.time() + segundos
+    while time.time() < fim:
+        try:
+            if bus.name_has_owner("org.kde.kglobalaccel"):
+                return True
+        except dbus.DBusException:
+            pass
+        time.sleep(0.5)
+    return False
 
 
 def desktop_file(sid):
@@ -183,7 +215,7 @@ def to_spectacle():
 def status():
     try:
         with open(CONFIG) as f:
-            tool = json.load(f).get("lowpan", {}).get("captureTool", "spectacle")
+            tool = json.load(f).get("lowpan", {}).get("captureTool", "inir")
     except (OSError, ValueError):
         tool = "?"
     print(T("tool: %s%s", "ferramenta: %s%s") % (tool, T("  (Spectacle keys saved)", "  (teclas do Spectacle guardadas)") if os.path.exists(SAVED) else ""))
@@ -191,6 +223,58 @@ def status():
         name = T(*names)
         on = os.path.exists(os.path.join(APPS, desktop_file(sid)))
         print("  %-3s %-40s %s" % ("✓" if on else "-", ", ".join(t for t, _ in keys), name))
+
+
+def configured_tool():
+    """A escolha gravada (Configurações › Capturas); sem ela, o capturador do LowPan (padrão desde 2026-11-29)."""
+    try:
+        with open(CONFIG) as f:
+            tool = json.load(f).get("lowpan", {}).get("captureTool", "inir")
+    except (OSError, ValueError):
+        tool = "inir"
+    return tool if tool in ("inir", "spectacle") else "inir"
+
+
+def session_kind():
+    """plasma | iris pelo marcador do login (system/lowpan-sessao-e); sem marcador, vale como LowPan."""
+    rt = os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid()
+    try:
+        with open(os.path.join(rt, "lowpan-sessao")) as f:
+            parts = f.read().split()
+    except OSError:
+        return "iris"
+    if not parts or parts[0] not in ("iris", "plasma"):
+        return "iris"
+    sid = os.environ.get("XDG_SESSION_ID", "")
+    if len(parts) > 1 and sid and parts[1] != sid:
+        return "iris"   # marcador de outra sessão logind
+    return parts[0]
+
+
+def session_tool():
+    return "spectacle" if session_kind() == "plasma" else configured_tool()
+
+
+def keys_are_lowpan():
+    return all(os.path.exists(os.path.join(APPS, desktop_file(sid))) for sid, _n, _i, _k in SHORTCUTS[:2])
+
+
+def sessao(check):
+    want = session_tool()
+    ok = keys_are_lowpan() == (want == "inir")
+    if check:
+        return 0 if ok else 1
+    if ok:
+        return 0
+    if not esperar_kglobalaccel():
+        print(T("error: kglobalaccel did not show up", "erro: o kglobalaccel não apareceu"), file=sys.stderr)
+        return 1
+    if want == "inir":
+        to_inir()
+    else:
+        to_spectacle()
+    subprocess.run(["kbuildsycoca6"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return 0
 
 
 def main(argv):
@@ -207,6 +291,8 @@ def main(argv):
     elif cmd == "status":
         status()
         return 0
+    elif cmd == "sessao":
+        return sessao("--verificar" in argv)
     else:
         print(T(USAGE_EN, __doc__), file=sys.stderr)
         return 2

@@ -9190,6 +9190,7 @@
   "If you leave an update sitting, LowPan Shells brings it back this often, also after Not now.": "Se você deixar uma atualização pendente, o LowPan Shells a mostra de novo nesse intervalo, mesmo depois de Agora não.",
   "Not installed yet: run LowPan Shells's setup and choose Extras, Install ii-pixel-sddm.": "Ainda não instalado: execute a configuração do LowPan Shells e escolha Extras, Install ii-pixel-sddm.",
   "A shell for Plasma": "Um shell para o Plasma",
+  "Mascot: %1": "Mascote: %1",
   "Based on iNiR, by snowarch": "Baseado no iNiR, de snowarch",
   "3D Cube": "Cubo 3D",
   "Cube background follows the wallpaper": "O fundo do cubo acompanha o papel de parede",
@@ -9502,5 +9503,15 @@
   "Follow LowPan, stay solid, glass over the blurred wallpaper, or real blur of the windows below (by KWin). Blur is still under construction: the Dock may look rough while it moves or opens a menu.": "Seguir o LowPan, ficar sólido, vidro sobre o papel de parede desfocado, ou desfoque real das janelas abaixo (pelo KWin). O desfoque ainda está em construção: o Dock pode parecer grosseiro enquanto se move ou abre um menu.",
   "Lighting": "Luz",
   "Light weight": "Leve",
-  "LowPan Shells is a modified version of iNiR. It is not iNiR or iRiS.": "O LowPan Shells é uma versão modificada do iNiR. Ele não é o iNiR nem o iRiS."
+  "LowPan Shells is a modified version of iNiR. It is not iNiR or iRiS.": "O LowPan Shells é uma versão modificada do iNiR. Ele não é o iNiR nem o iRiS.",
+  "Adjust before capturing": "Ajustar antes de capturar",
+  "Releasing the mouse keeps the selection with handles to resize and move it; Enter, a double click or the check mark captures.": "Ao soltar o mouse, o recorte fica com alças para redimensionar e mover; Enter, um duplo clique ou o ✓ capturam.",
+  "Floating preview": "Prévia flutuante",
+  "After a capture, a thumbnail waits in the corner for a few seconds: click to annotate, drag it into an app, or open its folder. Off, a notification appears instead.": "Depois de capturar, uma miniatura fica alguns segundos no canto: clique para anotar, arraste para um app ou abra a pasta. Desligada, aparece uma notificação no lugar.",
+  "Custom color": "Cor personalizada",
+  "Hue": "Matiz",
+  "Lightness": "Luminosidade",
+  "Save as…": "Salvar como…",
+  "Save screenshot": "Salvar captura",
+  "Could not save the screenshot": "Não foi possível salvar a captura"
 }

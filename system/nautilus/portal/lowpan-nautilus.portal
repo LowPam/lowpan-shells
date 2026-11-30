@@ -1,0 +1,6 @@
+# LowPan Shells (2026-11-29): o seletor de arquivos do próprio Nautilus (>= 49 exporta
+# org.freedesktop.impl.portal.FileChooser em /org/freedesktop/portal/desktop no nome org.gnome.Nautilus).
+# Não vai para /usr/share: o system/lowpan-portal-seletor o põe na pasta de portais do LowPan só na sessão LowPan.
+[portal]
+DBusName=org.gnome.Nautilus
+Interfaces=org.freedesktop.impl.portal.FileChooser;

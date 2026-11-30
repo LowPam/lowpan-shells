@@ -91,6 +91,9 @@ aplicar_tiling() {
     # saída no journal (identificador lowpan-shells-tiling), como a do serviço do login
     ( timeout 60 "$PROJECT/system/lowpan-shells-tiling" sessao 2>&1 | systemd-cat -t lowpan-shells-tiling & ) || true
     [[ -x "$PROJECT/system/lowpan-cantos-ambiente" ]] && { ( timeout 30 "$PROJECT/system/lowpan-cantos-ambiente" agora >/dev/null 2>&1 & ) || true; }
+    # captura por ambiente (2026-11-29): Print e cia. para o capturador do LowPan ou para o Spectacle, como no login
+    # (lowpan-captura-sessao.service); antes só o novo login acertava as teclas
+    [[ -x "$PROJECT/system/lowpan-shells-capture" ]] && { ( timeout 60 "$PROJECT/system/lowpan-shells-capture" sessao 2>&1 | systemd-cat -t lowpan-shells-capture & ) || true; }
 }
 
 notify() { command -v notify-send >/dev/null && notify-send -a "LowPan Shells" -i plasma "$1" "${2:-}" || true; }

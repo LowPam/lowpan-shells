@@ -1,6 +1,7 @@
 # LowPan Shells
 
-<p align="center"><img src="shell/assets/images/lowpan/mascote.png" alt="LowPan" width="240"></p>
+<p align="center"><img src="shell/assets/images/lowpan/mascote.png" alt="Panny, a mascote do LowPan" width="240"></p>
+<p align="center"><sub>Panny, a mascote do LowPan</sub></p>
 
 *[English](README.en.md)*
 
@@ -11,9 +12,10 @@ da sessão.
 **Based on iNiR by snowarch (https://github.com/snowarch/inir)** — o LowPan Shells é uma versão modificada do iNiR;
 não é o iNiR nem o iRiS.
 
-> **Prévia.** Por enquanto o LowPan Shells foi validado **só no Arch Linux** (Plasma 6.8, KWin 6.8.3, Wayland), numa
-> máquina virtual limpa e em dois computadores reais. Outras distribuições não são suportadas ainda: o instalador usa
-> o `pacman` e para logo na checagem se não o encontrar.
+> **Prévia.** O LowPan Shells foi validado no **Arch Linux** (Plasma 6.8, KWin 6.8.3, Wayland), numa máquina virtual
+> limpa e em dois computadores reais, e no **Fedora 45 KDE Plasma Desktop** (experimental: validado numa máquina
+> virtual limpa, do instalar ao desinstalar). Outras distribuições não são suportadas ainda: o instalador para logo na
+> checagem.
 
 ## Capturas
 
@@ -47,9 +49,10 @@ não é o iNiR nem o iRiS.
 
 ## Requisitos
 
-- Arch Linux (ou derivado com `pacman`)
+- **Arch Linux** (ou derivado com `pacman`), com `base-devel`, ou **Fedora KDE Plasma Desktop** na versão estável atual
+  (Fedora 45; experimental, veja [No Fedora](#no-fedora))
 - KDE Plasma 6 com **KWin 6.8 ou mais novo**, numa **sessão Wayland**
-- `sudo`, `git` e `base-devel` (o efeito de cantos arredondados é compilado na instalação)
+- `sudo` e `git` (o efeito de cantos arredondados é compilado na instalação)
 - O projeto numa pasta **sem espaço** no caminho
 
 Não precisa de helper do AUR.
@@ -95,6 +98,28 @@ está desenhando a tela). No fim ele pede para reiniciar.
 - **Meta+Ctrl+Alt+P** volta ao Plasma na hora (o mesmo que `lowpan-shells-switch off`).
 - Na tela de login, escolha a sessão **Plasma**: ela é o Plasma de sempre.
 - `./install.sh desinstalar` (na sessão Plasma) deixa a máquina como estava.
+
+## No Fedora
+
+O mesmo instalador e os mesmos comandos. O que muda é de onde vêm os pacotes. Tudo entra no manifesto e sai no
+`./install.sh desinstalar`:
+
+- **COPR:** o Quickshell (`errornointernet/quickshell`; o do repositório oficial é velho demais), o gpu-screen-recorder
+  (`brycensranch/gpu-screen-recorder-git`) e o starship (`atim/starship`). O instalador liga só os que faltam.
+- **RPM Fusion (free)**, para os codecs: o `ffmpeg-free` do Fedora é trocado pelo `ffmpeg` completo
+  (`dnf swap … --allowerasing`). Sem isso, papel de parede em vídeo, mpv e yt-dlp falham em H.264/HEVC. Se o RPM Fusion
+  já estiver ligado, ele só usa.
+- **Binários** que o Fedora não empacota (matugen, deno) vão para `/usr/local/bin`, baixados das releases oficiais com
+  o sha256 conferido. As fontes que faltam (Nerd Fonts, Material Symbols) vêm no próprio projeto.
+- **Efeitos de janela** com patch do LowPan (cantos arredondados, Lâmpada Mágica) viram RPMs locais, compilados na
+  instalação com `rpmbuild`; um serviço do instalador os recompila quando o `dnf upgrade` atualiza o KWin.
+- **Tela de login:** a do LowPan (greetd) substitui o Plasma Login Manager, com a política do SELinux para o greetd.
+  Se você mantiver a atual, o Plasma Login Manager continua.
+- **Desinstalar** troca de volta para o `ffmpeg-free`, tira os COPR e o RPM Fusion que o instalador ligou e remove os
+  binários.
+
+Fora do escopo: Fedora Kinoite e as outras edições atômicas (rpm-ostree), e Fedora com GNOME com o Plasma por cima.
+Se o `git` não estiver instalado: `sudo dnf install git`.
 
 ## Se você usa o Krohnkite
 

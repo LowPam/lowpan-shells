@@ -27,6 +27,18 @@ ShellRoot {
     //   "telaPrincipal": "DP-1", "estado": "/var/lib/lowpan-greeter/estado.json" }
     property var config: ({})
     readonly property string papelDeParede: String(raiz.config.papelDeParede ?? "")
+    // Papel de cada ambiente (2026-11-29): a sessão do usuário copia o do LowPan e o do Plasma para
+    // <pastaPapeis>/<usuário>/ (system/lowpan-greeter-papeis) e o fundo troca com a sessão escolhida.
+    readonly property string pastaPapeis: raiz.pastaDados.length > 0
+        ? raiz.pastaDados + "/papeis" : String(raiz.config.papeis ?? "/var/lib/lowpan-greeter/papeis")
+    property var papeisUsuario: ({})
+    readonly property string papelAtual: {
+        const nome = String(raiz.papeisUsuario[raiz.sessao] ?? "")
+        // só um nome de arquivo (sem "/" nem ".."): o índice é escrito pelo usuário
+        if (/^(iris|plasma)-[0-9a-f]+\.[A-Za-z]+$/.test(nome))
+            return raiz.pastaPapeis + "/" + raiz.usuarioAtual.nome + "/" + nome
+        return raiz.papelDeParede
+    }
     readonly property string telaPrincipal: String(raiz.config.telaPrincipal ?? "")
     readonly property string caminhoEstado: raiz.pastaDados.length > 0
         ? raiz.pastaDados + "/estado.json"
@@ -197,6 +209,17 @@ ShellRoot {
     }
 
     FileView {
+        id: arqPapeis
+        path: raiz.usuarioAtual.nome.length > 0 ? raiz.pastaPapeis + "/" + raiz.usuarioAtual.nome + "/indice.json" : ""
+        blockLoading: true
+        printErrors: false
+        onLoaded: {
+            try { raiz.papeisUsuario = JSON.parse(arqPapeis.text()) } catch (e) { raiz.papeisUsuario = ({}) }
+        }
+        onLoadFailed: raiz.papeisUsuario = ({})
+    }
+
+    FileView {
         id: arqSenhas
         path: "/etc/passwd"
         blockLoading: true
@@ -264,6 +287,10 @@ ShellRoot {
             source: Quickshell.shellPath(`fonts/${modelData}.ttf`)
         }
     }
+    // Ícones: a Material Symbols do projeto (fonts-icones/ → system/fonts-distro). No Arch ela também vem do pacote do
+    // sistema; no Fedora não há pacote e a da conta da pessoa (~/.local/share/fonts) o usuário do greetd não enxerga —
+    // os ícones saíam como texto ("arrow_forward"), §23 F6.
+    FontLoader { source: Quickshell.shellPath("fonts-icones/MaterialSymbolsRounded.ttf") }
 
     // ── Janelas ──────────────────────────────────────────────────────────────
     function ehPrincipal(tela: var): bool {

@@ -11,6 +11,12 @@ if [[ "$LOGIN" == iris ]]; then
         "'$_g' $_r status | grep -q 'greetd.service' && ! '$_g' $_r status | grep -qE ': (não|no)\$'" \
         "$_sudo'$_g' $_r instalar && $_sudo'$_g' $_r ativar" \
         "$_sudo'$_g' $_r desfazer --tudo"
+    # cada sessão com o seu papel de parede na tela de login (2026-11-29): a sessão copia o do LowPan e o do Plasma
+    # para /var/lib/lowpan-greeter/papeis/<usuário> no login e quando um deles muda
+    a_link "$PROJETO/system/lowpan-greeter-papeis.service" "$UNITS/lowpan-greeter-papeis.service"
+    a_link "$PROJETO/system/lowpan-greeter-papeis.path" "$UNITS/lowpan-greeter-papeis.path"
+    a_unit lowpan-greeter-papeis.service
+    a_unit lowpan-greeter-papeis.path
 else
     $_passo "$(t "LowPan and Plasma sessions in the current login screen" "sessões LowPan e Plasma na tela de login atual")$_rot" \
         "'$_g' $_r status | grep -qE '^sessões LowPan/Plasma +: sim'" \

@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+# LowPan Shells — miniaturas para o seletor de arquivos do GTK dentro do Nautilus (2026-11-28).
+#
+# O seletor do GTK ("Alterar ícone", "Selecionar…") só MOSTRA miniaturas que já estão em ~/.cache/thumbnails; não gera
+# nenhuma. Este companheiro vive junto do processo do Nautilus (o lowpan-nautilus o inicia antes do exec, com o mesmo
+# PID) e sai quando ele termina. A cada segundo olha a pasta que o Nautilus começou a vigiar por último (o inotify do
+# seletor/da janela: o "wd" mais novo em /proc/PID/fdinfo) e gera as miniaturas que faltam nela, com os mesmos
+# geradores do Nautilus (/usr/share/thumbnailers), no formato do freedesktop que o GIO aceita (tEXt Thumb::URI…).
+#
+#   lowpan-nautilus-miniaturas PID      acompanha o processo PID (uma cópia por sessão: trava no XDG_RUNTIME_DIR)
+#   lowpan-nautilus-miniaturas --pasta DIR   gera as que faltam numa pasta e sai (teste)
+import concurrent.futures
+import configparser
+import fcntl
+import glob
+import hashlib
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+import gi
+
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, Gio  # noqa: E402
+
+TAMANHO = 256  # "large" do freedesktop
+_THUMBS = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "thumbnails")
+CACHE = os.path.join(_THUMBS, "large")
+QUADRADAS = os.path.join(_THUMBS, "xx-large")  # cópia quadrada para o seletor do GTK (ver quadrada())
+MAX_POR_PASTA = 2000
+ATRIBS = ("standard::type,standard::content-type,standard::size,time::modified,thumbnail::*")
+
+
+def log(*a):
+    if os.environ.get("LOWPAN_MINIATURAS_DEBUG"):
+        print("lowpan-nautilus-miniaturas:", *a, file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------- geradores (/usr/share/thumbnailers)
+def ler_geradores():
+    mapa = {}
+    dirs = [os.path.join(d, "thumbnailers") for d in
+            [os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")]
+            + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")]
+    for d in dirs:
+        for f in sorted(glob.glob(os.path.join(d, "*.thumbnailer"))):
+            cp = configparser.ConfigParser(interpolation=None)
+            try:
+                cp.read(f, encoding="utf-8")
+                sec = cp["Thumbnailer Entry"]
+                exe = sec.get("Exec", "")
+                if not exe or not shutil.which(shlex.split(exe)[0]):
+                    continue
+                for m in sec.get("MimeType", "").split(";"):
+                    if m and m not in mapa:
+                        mapa[m] = exe
+            except Exception:
+                continue
+    return mapa
+
+
+GERADORES = ler_geradores()
+
+
+SUFIXO_TEMP = ".lowpan-miniatura"
+
+
+def avisar_seletor(caminho):
+    """Faz o seletor do GTK redesenhar o item com a miniatura nova. Ele só busca a miniatura ao desenhar o item, e um
+    "atributo mudou" relê a informação sem redesenhar (gtkfilesystemmodel.c: g_set_object sem items-changed). Como ele
+    vigia a pasta sem G_FILE_MONITOR_WATCH_MOVES, renomear chega como "apagado" + "criado" e o item é desenhado de novo.
+    É o mesmo arquivo (inode, conteúdo e mtime iguais): a miniatura segue válida e quem o tem aberto não percebe. Sem
+    permissão na pasta, nada muda (a miniatura aparece na próxima vez que a pasta abrir)."""
+    pasta, nome = os.path.split(caminho)
+    temp = os.path.join(pasta, "." + nome + SUFIXO_TEMP)
+    if os.path.lexists(temp):
+        return
+    try:
+        os.rename(caminho, temp)
+    except OSError:
+        return
+    try:
+        os.rename(temp, caminho)
+    except OSError as e:
+        log("não voltou o nome", temp, e)
+
+
+def recuperar_nomes(pasta):
+    """Devolve o nome de arquivos que ficaram com o nome temporário (interrupção entre as duas renomeações)."""
+    try:
+        for e in os.scandir(pasta):
+            n = e.name
+            if n.startswith(".") and n.endswith(SUFIXO_TEMP):
+                orig = os.path.join(pasta, n[1:-len(SUFIXO_TEMP)])
+                if not os.path.lexists(orig):
+                    os.rename(e.path, orig)
+    except OSError:
+        pass
+
+
+def salvar(pix, dir_destino, uri, mime, mtime, tamanho):
+    os.makedirs(dir_destino, mode=0o700, exist_ok=True)
+    destino = os.path.join(dir_destino, hashlib.md5(uri.encode()).hexdigest() + ".png")
+    fd, tmp = tempfile.mkstemp(suffix=".png", dir=dir_destino)
+    os.close(fd)
+    try:
+        # tEXt (não zTXt): o GIO só valida o Thumb::URI sem compressão; a URI é ASCII (codificada)
+        pix.savev(tmp, "png", ["tEXt::Thumb::URI", "tEXt::Thumb::MTime", "tEXt::Thumb::Size",
+                               "tEXt::Thumb::Mimetype", "tEXt::Software"],
+                  [uri, str(mtime), str(tamanho), mime, "LowPan Shells"])
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, destino)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def quadrada(pix):
+    """A mesma imagem centralizada num quadrado transparente: o seletor do GTK estica a miniatura no quadrado de 96 px
+    (gtkiconpaintable: gdk_paintable_snapshot com largura = altura); com a margem a proporção fica certa."""
+    w, h = pix.get_width(), pix.get_height()
+    lado = max(w, h)
+    if w == h:
+        return pix
+    q = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, lado, lado)
+    q.fill(0)
+    pix.add_alpha(False, 0, 0, 0).copy_area(0, 0, w, h, q, (lado - w) // 2, (lado - h) // 2)
+    return q
+
+
+def gerar(caminho, uri, mime, mtime, tamanho, fonte):
+    """Sem `fonte` (nenhuma miniatura válida): gera pelo gerador do sistema e grava a large (a do Nautilus). Com
+    `fonte`: parte dela. Nos dois casos grava a cópia quadrada em xx-large, que é a que o GIO entrega ao seletor (a
+    maior válida); o Nautilus usa a large/x-large e só chega à xx-large no zoom máximo."""
+    try:
+        pix = None
+        if fonte:
+            pix = GdkPixbuf.Pixbuf.new_from_file(fonte)
+        else:
+            fd, tmp = tempfile.mkstemp(suffix=".png", dir=CACHE)
+            os.close(fd)
+            try:
+                exe = GERADORES.get(mime)
+                if exe:
+                    subst = {"%s": str(TAMANHO), "%i": caminho, "%u": uri, "%o": tmp, "%%": "%"}
+                    cmd = [re.sub(r"%[siuo%]", lambda m: subst[m.group(0)], p) for p in shlex.split(exe)]
+                    subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=30, check=False)
+                    if os.path.getsize(tmp) > 0:
+                        pix = GdkPixbuf.Pixbuf.new_from_file(tmp)
+                elif mime.startswith("image/"):
+                    pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(caminho, TAMANHO, TAMANHO, True)
+            finally:
+                os.unlink(tmp)
+        if pix is None:
+            return False
+        if max(pix.get_width(), pix.get_height()) > TAMANHO:
+            esc = TAMANHO / max(pix.get_width(), pix.get_height())
+            pix = pix.scale_simple(max(1, round(pix.get_width() * esc)), max(1, round(pix.get_height() * esc)),
+                                   GdkPixbuf.InterpType.BILINEAR)
+        if not fonte:
+            salvar(pix, CACHE, uri, mime, mtime, tamanho)
+        salvar(quadrada(pix), QUADRADAS, uri, mime, mtime, tamanho)
+        avisar_seletor(caminho)
+        return True
+    except Exception as e:
+        log("falhou", caminho, e)
+        return False
+
+
+LIXO_WINDOWS = {"thumbs.db", "ehthumbs.db"}  # cache de miniaturas do Windows: o Windows recria se precisar
+
+
+def apagar_lixo_windows(pasta):
+    """Apaga o cache de miniaturas do Windows (Thumbs.db, ehthumbs.db) da pasta aberta: aparecia no Nautilus e podia
+    ser apagado ou movido sem querer (decisão do dono, 2026-11-29). O desktop.ini fica (não é cache)."""
+    try:
+        for e in os.scandir(pasta):
+            if e.name.lower() in LIXO_WINDOWS and e.is_file(follow_symlinks=False):
+                try:
+                    os.unlink(e.path)
+                    log("apagado", e.path)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def preencher_pasta(pasta):
+    """Gera o que falta nos arquivos da pasta (miniatura e cópia quadrada); devolve quantos fez."""
+    os.makedirs(CACHE, mode=0o700, exist_ok=True)
+    recuperar_nomes(pasta)
+    apagar_lixo_windows(pasta)
+    try:
+        en = Gio.File.new_for_path(pasta).enumerate_children(ATRIBS, Gio.FileQueryInfoFlags.NONE, None)
+    except Exception:
+        return 0
+    tarefas = []
+    for info in en:
+        if len(tarefas) >= MAX_POR_PASTA:
+            break
+        if info.get_file_type() != Gio.FileType.REGULAR:
+            continue
+        mime = info.get_content_type() or ""
+        if not (mime in GERADORES or mime.startswith("image/")):
+            continue
+        if info.get_attribute_boolean("thumbnail::is-valid-xxlarge") or info.get_attribute_boolean("thumbnail::failed"):
+            continue
+        fonte = next((info.get_attribute_byte_string(f"thumbnail::path-{t}") for t in ("xlarge", "large", "normal")
+                      if info.get_attribute_boolean(f"thumbnail::is-valid-{t}")), None)
+        f = en.get_child(info)
+        tarefas.append((f.get_path(), f.get_uri(), mime, info.get_attribute_uint64("time::modified"), info.get_size(),
+                        fonte))
+    if not tarefas:
+        return 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 2)) as ex:
+        feitos = sum(ex.map(lambda t: gerar(*t), tarefas))
+    log(pasta, f"{feitos}/{len(tarefas)}")
+    return feitos
+
+
+# ---------------------------------------------------------------- qual pasta o Nautilus abriu por último
+def montagens():
+    m = {}
+    with open("/proc/self/mountinfo") as f:
+        for linha in f:
+            p = linha.split()
+            maj, mi = (int(x) for x in p[2].split(":"))
+            m.setdefault((maj << 20) | mi, p[4].replace("\\040", " "))
+    return m
+
+
+def vigias(pid):
+    """{wd: (dev, ino)} dos inotify do processo (pastas e arquivos que ele vigia)."""
+    r = {}
+    for f in glob.glob(f"/proc/{pid}/fdinfo/*"):
+        try:
+            with open(f) as h:
+                for linha in h:
+                    if not linha.startswith("inotify "):
+                        continue
+                    d = dict(kv.split(":", 1) for kv in linha.split()[1:] if ":" in kv)
+                    r[int(d["wd"], 16)] = (int(d["sdev"], 16), int(d["ino"], 16))
+        except (OSError, KeyError, ValueError):
+            continue
+    return r
+
+
+class Resolvedor:
+    """(dev, ino) → caminho. Candidatos = as pastas já conhecidas, o pai e as filhas delas, a pasta pessoal e as raízes
+    das montagens: a janela do Nautilus está numa pasta e o seletor anda dela para as vizinhas. O find no disco inteiro
+    (16 s a frio num disco de 100 mil pastas) só para a pasta mais nova, e a falha vale por 60 s."""
+
+    def __init__(self):
+        self.achados = {}     # (dev, ino) → caminho
+        self.falhou = {}      # (dev, ino) → hora da última falha do find
+        self.conhecidas = []  # pastas resolvidas (as mais recentes no fim)
+
+    @staticmethod
+    def _chave(caminho):
+        try:
+            st = os.stat(caminho)
+        except OSError:
+            return None
+        return (os.major(st.st_dev) << 20) | os.minor(st.st_dev), st.st_ino
+
+    def _indice(self):
+        bases = self.conhecidas[-30:] + [os.path.expanduser("~")] + sorted(set(montagens().values()))
+        def filhas(d):
+            try:
+                return [e.path for e in os.scandir(d) if e.is_dir(follow_symlinks=False)]
+            except OSError:
+                return []
+
+        cands = set()
+        for r in dict.fromkeys(bases):
+            cands.add(r)
+            cands.add(os.path.dirname(r))
+            for f in filhas(r):  # filhas e netas
+                cands.add(f)
+                cands.update(filhas(f))
+        ind = {}       # (dev, ino) → caminho
+        por_ino = {}   # ino → [caminhos]
+        for c in cands:
+            k = self._chave(c)
+            if k:
+                ind.setdefault(k, c)
+                por_ino.setdefault(k[1], [])
+                if c not in por_ino[k[1]]:
+                    por_ino[k[1]].append(c)
+        return ind, por_ino
+
+    @staticmethod
+    def _casar(k, ind, por_ino):
+        """dev+ino exatos; senão só o inode, se um único candidato o tiver. No btrfs (/home do Fedora) o stat dá o
+        dispositivo do subvolume e o inotify o do sistema de arquivos: o par nunca bate (2026-11-29, VM)."""
+        if k in ind:
+            return ind[k]
+        lista = por_ino.get(k[1], [])
+        return lista[0] if len(lista) == 1 else None
+
+    def _guardar(self, chave, caminho):
+        self.achados[chave] = caminho
+        self.conhecidas = [p for p in self.conhecidas if p != caminho][-60:] + [caminho]
+
+    def resolver_todas(self, chaves):
+        """Resolve pelos vizinhos (sem find), em rodadas: cada pasta achada traz as filhas para a rodada seguinte."""
+        for _ in range(4):
+            faltam = [k for k in chaves if k not in self.achados]
+            if not faltam:
+                return
+            ind, por_ino = self._indice()
+            novas = [(k, c) for k in faltam for c in [self._casar(k, ind, por_ino)] if c and os.path.isdir(c)]
+            if not novas:
+                return
+            for k, c in novas:
+                self._guardar(k, c)
+
+    def resolver(self, chave):
+        if chave in self.achados:
+            return self.achados[chave]
+        if time.time() - self.falhou.get(chave, 0) < 60:
+            return None
+        dev, ino = chave
+        raiz = montagens().get(dev)
+        achado = None
+        if raiz:
+            try:
+                r = subprocess.run(["find", raiz, "-xdev", "-type", "d", "-inum", str(ino), "-print", "-quit"],
+                                   capture_output=True, text=True, timeout=30)
+                achado = r.stdout.strip() or None
+            except subprocess.TimeoutExpired:
+                pass
+        if achado:
+            self._guardar(chave, achado)
+        else:
+            self.falhou[chave] = time.time()
+        return achado
+
+
+def acompanhar(pid):
+    trava = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), "lowpan-nautilus-miniaturas.lock")
+    fd = os.open(trava, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return  # já há um acompanhando o Nautilus principal
+    res = Resolvedor()
+    antes = {}
+    feita = None
+    while os.path.exists(f"/proc/{pid}"):
+        v = vigias(pid)
+        if v and v != antes:
+            antes = v
+            res.resolver_todas([v[w] for w in sorted(v)])
+            pasta = res.resolver(v[max(v)])
+            log("mais nova", max(v), v[max(v)], "→", pasta)
+            if pasta and pasta != feita:
+                feita = pasta
+                preencher_pasta(pasta)
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--pasta":
+        print(preencher_pasta(os.path.abspath(sys.argv[2])))
+    elif len(sys.argv) == 2 and sys.argv[1].isdigit():
+        acompanhar(int(sys.argv[1]))
+    else:
+        print(__doc__ if __doc__ else "uso: lowpan-nautilus-miniaturas PID | --pasta DIR", file=sys.stderr)
+        sys.exit(2)

@@ -29,30 +29,76 @@ Item {
     readonly property real d: Math.max(1, Math.min(tela.width / 1920, tela.height / 1080) * 1.1)
 
     // ── Fundo ────────────────────────────────────────────────────────────────
-    Image {
-        id: fundo
-        anchors.fill: parent
-        anchors.margins: -64
-        visible: false
-        source: tela.estado.papelDeParede.length > 0 ? "file://" + tela.estado.papelDeParede : ""
-        fillMode: Image.PreserveAspectCrop
-        asynchronous: true
-        // Vai ser desfocado: decodificar pequeno poupa memória e tempo.
-        sourceSize: Qt.size(Math.max(1, Math.round(tela.width / 4)), Math.max(1, Math.round(tela.height / 4)))
+    // Duas camadas para esmaecer ao trocar de sessão (cada ambiente com o seu papel, 2026-11-29): a nova imagem
+    // carrega na camada escondida e só então aparece; a de baixo (A) fica sempre visível.
+    property string papelA: ""
+    property string papelB: ""
+    property bool mostraB: false
+    readonly property bool fundoPronto: camadaA.pronta || camadaB.pronta
+
+    function trocarPapel(caminho: string): void {
+        if (caminho === (tela.mostraB ? tela.papelB : tela.papelA))
+            return
+        // a camada escondida já tem essa imagem (ida e volta entre as sessões): só alterna
+        if (tela.mostraB) {
+            if (tela.papelA === caminho && camadaA.pronta) tela.mostraB = false
+            else tela.papelA = caminho
+        } else {
+            if (tela.papelB === caminho && camadaB.pronta) tela.mostraB = true
+            else tela.papelB = caminho
+        }
     }
-    MultiEffect {
-        anchors.fill: fundo
-        visible: fundo.status === Image.Ready
-        source: fundo
-        autoPaddingEnabled: false
-        blurEnabled: true
-        blur: 1
-        blurMax: 48
-        saturation: 0.1
+    Component.onCompleted: tela.papelA = tela.estado.papelAtual
+    Connections {
+        target: tela.estado
+        function onPapelAtualChanged(): void { tela.trocarPapel(tela.estado.papelAtual) }
+    }
+
+    component CamadaFundo: Item {
+        id: camada
+        required property string arquivo
+        readonly property bool pronta: img.status === Image.Ready
+        signal carregou()
+        anchors.fill: parent
+        Image {
+            id: img
+            anchors.fill: parent
+            anchors.margins: -64
+            visible: false
+            source: camada.arquivo.length > 0 ? "file://" + camada.arquivo : ""
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            // Vai ser desfocado: decodificar pequeno poupa memória e tempo.
+            sourceSize: Qt.size(Math.max(1, Math.round(tela.width / 4)), Math.max(1, Math.round(tela.height / 4)))
+            onStatusChanged: if (status === Image.Ready) camada.carregou()
+        }
+        MultiEffect {
+            anchors.fill: img
+            visible: img.status === Image.Ready
+            source: img
+            autoPaddingEnabled: false
+            blurEnabled: true
+            blur: 1
+            blurMax: 48
+            saturation: 0.1
+        }
+    }
+
+    CamadaFundo {
+        id: camadaA
+        arquivo: tela.papelA
+        onCarregou: if (tela.mostraB && tela.papelA !== tela.papelB) tela.mostraB = false
+    }
+    CamadaFundo {
+        id: camadaB
+        arquivo: tela.papelB
+        opacity: tela.mostraB ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 450; easing.type: Easing.InOutQuad } }
+        onCarregou: tela.mostraB = true
     }
     Rectangle {
         anchors.fill: parent
-        color: Qt.rgba(0.04, 0.04, 0.06, fundo.status === Image.Ready ? 0.45 : 1)
+        color: Qt.rgba(0.04, 0.04, 0.06, tela.fundoPronto ? 0.45 : 1)
     }
 
     // ── Formulário (só na tela principal) ────────────────────────────────────

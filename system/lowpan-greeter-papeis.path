@@ -1,0 +1,12 @@
+# LowPan Shells — mudou o papel de parede do LowPan (config.json do shell) ou do Plasma (painéis do Plasma) →
+# atualiza a cópia da tela de login.
+[Unit]
+Description=LowPan Shells: vigia os papéis de parede para a tela de login
+
+[Path]
+PathChanged=%h/.config/illogical-impulse/config.json
+PathChanged=%h/.config/plasma-org.kde.plasma.desktop-appletsrc
+Unit=lowpan-greeter-papeis.service
+
+[Install]
+WantedBy=plasma-workspace.target

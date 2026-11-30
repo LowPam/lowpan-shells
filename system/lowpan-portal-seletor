@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# LowPan Shells — pasta de portais do xdg-desktop-portal (2026-11-29; drop-in system/xdg-desktop-portal-lowpan.conf,
+# que aponta XDG_DESKTOP_PORTAL_DIR para ela e roda isto antes de cada início do portal).
+# A pasta repete os .portal e os *-portals.conf do sistema (links). Com XDG_DESKTOP_PORTAL_DIR o portal procura a
+# configuração SÓ nessa pasta (não no ~/.config nem no /usr/share). Na sessão LowPan (marcador "iris") entram o
+# lowpan-nautilus.portal e o nautilus/portal/kde-portals.conf (o do Plasma + FileChooser=lowpan-nautilus;kde;) no
+# lugar do kde-portals.conf do sistema; no Plasma, ou com um Nautilus sem o seletor, fica tudo como o do sistema.
+# Sai sempre 0 com a pasta montada: uma pasta vazia deixaria a sessão sem nenhum portal.
+#   lowpan-portal-seletor          monta a pasta
+#   lowpan-portal-seletor status   mostra a pasta e qual seletor vale
+set -u
+dir_sis=/usr/share/xdg-desktop-portal/portals
+conf_sis=/usr/share/xdg-desktop-portal
+dest="${XDG_STATE_HOME:-$HOME/.local/state}/lowpan-shells/portais"
+aqui="$(dirname "$(readlink -f "$0")")"
+nautilus_portal="$aqui/nautilus/portal/lowpan-nautilus.portal"
+nautilus_conf="$aqui/nautilus/portal/kde-portals.conf"
+
+usar_nautilus() {
+    # só a sessão LowPan escolhida no login (sem marcador as duas podem subir: fica o do KDE)
+    "$aqui/lowpan-sessao-e" iris && ! "$aqui/lowpan-sessao-e" plasma || return 1
+    [[ -f "$nautilus_portal" && -f "$nautilus_conf" ]] || return 1
+    # Nautilus com o seletor próprio (GNOME 49+)
+    grep -qa 'org.freedesktop.impl.portal.FileChooser' /usr/bin/nautilus 2>/dev/null
+}
+
+if [[ "${1:-}" == status ]]; then
+    echo "pasta: $dest"
+    ls -l "$dest" 2>/dev/null | sed 1d
+    if [[ -e "$dest/lowpan-nautilus.portal" && "$(readlink "$dest/kde-portals.conf")" == "$nautilus_conf" ]]; then echo "seletor: Nautilus"; else echo "seletor: KDE"; fi
+    exit 0
+fi
+
+mkdir -p "$dest" || exit 0
+find "$dest" -maxdepth 1 \( -name '*.portal' -o -name '*portals.conf' \) -delete 2>/dev/null
+for p in "$dir_sis"/*.portal "$conf_sis"/*portals.conf; do
+    [[ -e "$p" ]] && ln -sf "$p" "$dest/"
+done
+if usar_nautilus; then
+    ln -sf "$nautilus_portal" "$dest/lowpan-nautilus.portal"
+    ln -sf "$nautilus_conf" "$dest/kde-portals.conf"
+fi
+exit 0

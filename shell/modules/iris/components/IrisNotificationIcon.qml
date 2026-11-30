@@ -51,7 +51,7 @@ Item {
             [/network|wi-?fi|ethernet|vpn|connect/, "wifi", IrisStyle.identity.blue],
             [/volume|audio|sound|microphone/, "volume_up", IrisStyle.identity.orange],
             [/bright|display|monitor/, "light_mode", IrisStyle.identity.orange],
-            [/update|upgrade|package|pacman|flatpak/, "system_update", IrisStyle.identity.indigo],
+            [/update|upgrade|package|pacman|dnf|flatpak/, "system_update", IrisStyle.identity.indigo],
             [/download/, "download", IrisStyle.identity.teal],
             [/mail/, "mail", IrisStyle.identity.blue],
             [/message|chat|discord|telegram|vesktop|signal|whatsapp/, "chat_bubble", IrisStyle.identity.green],

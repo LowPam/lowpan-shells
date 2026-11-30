@@ -1,0 +1,14 @@
+# LowPan Shells — ferramenta de captura por sessão (2026-11-29, decisão do dono). Depois que o KWin sobe (ele hospeda o
+# kglobalaccel), entrega Print/Meta+Shift+S/… a quem captura nesta sessão: LowPan = a escolha das Configurações ›
+# Capturas (padrão: o capturador do LowPan); Plasma = Spectacle sempre (a escolha do LowPan fica guardada).
+[Unit]
+Description=LowPan Shells: ferramenta de captura desta sessão
+After=plasma-kwin_wayland.service lowpan-theme-login.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=60
+ExecStart=%h/.config/quickshell/lowpan-shells/../system/lowpan-shells-capture sessao
+
+[Install]
+WantedBy=plasma-workspace.target

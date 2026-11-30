@@ -1,0 +1,6 @@
+# LowPan Shells — programas sem pacote na distro (fedora.map: binario:NOME), baixados do projeto de origem com a mesma
+# versão do Arch e conferidos pelo sha256 publicado no GitHub. Vão para /usr/local/bin (o instalador registra e o
+# desinstalar apaga). Para atualizar: trocar versão, URL e sha256 aqui (PLANEJAMENTO §23 F2).
+# nome	versao	url	sha256	arquivo-dentro
+matugen	4.2.0	https://github.com/InioX/matugen/releases/download/v4.2.0/matugen-4.2.0-x86_64.tar.gz	a2e3b50e49ed6439999ba3c252ed04fabd98ee4e9d12e5e5dff2e66370569751	matugen
+deno	2.9.8	https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip	e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609	deno

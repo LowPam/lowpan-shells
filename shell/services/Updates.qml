@@ -7,7 +7,7 @@ import Quickshell
 import Quickshell.Io
 
 /*
- * System updates service for pacman/checkupdates and XBPS.
+ * System updates service for pacman/checkupdates, XBPS and dnf (LowPan: Fedora, PLANEJAMENTO §23 F5).
  */
 Singleton {
     id: root
@@ -27,8 +27,13 @@ Singleton {
         if (checkUpdatesProc.running) return;
         root._checkOutput = null
         root._checkExit = -1
+        // dnf check-upgrade: sem root, pelo cache da conta (~/.cache/libdnf5); só as linhas de pacote
+        // ("nome.arq versão repo") e o código de saída do dnf (0 em dia, 100 há atualizações, outro = não conferiu)
         checkUpdatesProc.command = root._backend === "xbps"
             ? ["xbps-install", "-nu"]
+            : root._backend === "dnf"
+            ? ["/usr/bin/bash", "-c", "out=\"$(LC_ALL=C dnf check-upgrade -q 2>/dev/null)\"; rc=$?; " +
+               "printf '%s\\n' \"$out\" | awk 'NF >= 3 && $1 ~ /\\./'; exit $rc"]
             : ["checkupdates"]
         checkUpdatesProc.running = true;
     }
@@ -68,6 +73,7 @@ Singleton {
         command: ["/usr/bin/bash", "-c",
             "if command -v checkupdates &>/dev/null; then printf 'pacman\\n'; " +
             "elif command -v xbps-install &>/dev/null; then printf 'xbps\\n'; " +
+            "elif command -v dnf &>/dev/null; then printf 'dnf\\n'; " +
             "else exit 1; fi"
         ]
         stdout: SplitParser {
@@ -99,6 +105,14 @@ Singleton {
             } else {
                 const reason = (checkUpdatesErr.text ?? "").trim().split("\n").pop()
                 console.info("[Updates] could not check for updates:", reason || `checkupdates exited ${code}`)
+            }
+            return
+        }
+        if (root._backend === "dnf") {
+            if (code === 0 || code === 100) {
+                root.count = code === 0 ? 0 : listed
+            } else {
+                console.info("[Updates] could not check for updates: dnf check-upgrade exited", code)
             }
             return
         }

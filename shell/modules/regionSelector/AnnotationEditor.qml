@@ -32,7 +32,7 @@ PanelWindow {
 
     // ── Tool state ──────────────────────────────────────────────────────────
     property string tool: "pen"           // pen | rect | arrow | text | highlight
-    property color strokeColor: Appearance.m3colors.m3primary
+    property color strokeColor: "#f44336"
     property real strokeWidth: 4
     property var strokes: []              // committed shape strokes
     property var texts: []                // committed text annotations
@@ -40,16 +40,24 @@ PanelWindow {
     property var current: null            // live shape being drawn
     property bool _exportPending: false   // dedupe for exportImage re-entry
 
-    // Color-picker preset exception: white/black/gray stay literal.
+    // LowPan Shells (2026-11-29): cores fixas e vivas — as do tema (primária/secundária/terciária) viravam tons de
+    // cinza com temas monocromáticos. A última bolinha é a cor personalizada (painel com matiz/saturação/luz + hex,
+    // como no complemento do Firefox), guardada em regionSelector.annotation.customColor.
     readonly property var palette: [
-        Appearance.m3colors.m3primary,
-        Appearance.m3colors.m3secondary,
-        Appearance.m3colors.m3tertiary,
-        Appearance.m3colors.m3error,
-        "#9e9e9e",
-        "#ffffff",
-        "#000000"
+        "#f44336", "#ff9800", "#ffeb3b", "#4caf50", "#2196f3", "#9c27b0", "#e91e63", "#ffffff", "#000000"
     ]
+    property color customColor: {
+        const c = String(Config.options?.regionSelector?.annotation?.customColor ?? "")
+        return /^#[0-9a-fA-F]{6}$/.test(c) ? c : "#00bcd4"
+    }
+    property bool customOpen: false
+    function useCustom(c) {
+        root.customColor = c;
+        root.strokeColor = c;
+    }
+    function saveCustom() {
+        Config.setNestedValue("regionSelector.annotation.customColor", String(root.customColor));
+    }
 
     function setCurrent(s) {
         root.current = s;
@@ -79,6 +87,7 @@ PanelWindow {
         GlobalStates.annotationEditorOpen = false;
         GlobalStates.annotationEditorPath = "";
         GlobalStates.annotationEditorScreenName = "";
+        GlobalStates.annotationEditorTarget = ""; // LowPan Shells: só a edição aberta pela prévia grava por cima
         root.finished();
     }
 
@@ -120,6 +129,135 @@ PanelWindow {
     Rectangle {
         anchors.fill: parent
         color: Qt.rgba(0, 0, 0, 0.55)
+    }
+
+    // ── Cor personalizada (matiz / saturação / luminosidade + hex), acima da barra ─────────────────────────────
+    Rectangle {
+        id: customPanel
+        z: 10
+        visible: root.customOpen
+        width: 300
+        height: customCol.implicitHeight + 24
+        radius: Appearance.rounding.large
+        color: Appearance.colors.colLayer1
+        border.width: 1
+        border.color: Appearance.colors.colOutlineVariant
+        // posição calculada ao abrir (mapToItem numa ligação não acompanha o layout)
+        function posicionar() {
+            const p = customSwatch.mapToItem(customPanel.parent, customSwatch.width / 2, 0);
+            customPanel.x = Math.max(8, Math.min(p.x - customPanel.width / 2, customPanel.parent.width - customPanel.width - 8));
+            customPanel.y = p.y - customPanel.height - 14;
+        }
+        onVisibleChanged: if (visible) Qt.callLater(posicionar)
+
+        // trilha em gradiente com um botão arrastável; valor 0..1
+        component Trilha: Item {
+            id: tr
+            property real valor: 0
+            property Gradient grad
+            signal mudou(real v)
+            implicitHeight: 22
+            Layout.fillWidth: true
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width
+                height: 12
+                radius: 6
+                border.width: 1
+                border.color: Appearance.colors.colOutlineVariant
+                gradient: tr.grad
+            }
+            Rectangle {
+                width: 18; height: 18; radius: 9
+                anchors.verticalCenter: parent.verticalCenter
+                x: tr.valor * (tr.width - width)
+                color: "#ffffff"
+                border.width: 2
+                border.color: "#333333"
+            }
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                function definir(mx) { tr.mudou(Math.max(0, Math.min(1, (mx - 9) / Math.max(1, tr.width - 18)))); }
+                onPressed: (m) => definir(m.x)
+                onPositionChanged: (m) => { if (pressed) definir(m.x); }
+            }
+        }
+
+        ColumnLayout {
+            id: customCol
+            anchors.fill: parent
+            anchors.margins: 12
+            spacing: 10
+            readonly property real h: Math.max(0, root.customColor.hslHue)
+            readonly property real sat: root.customColor.hslSaturation
+            readonly property real luz: root.customColor.hslLightness
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Rectangle {
+                    implicitWidth: 34; implicitHeight: 34; radius: 17
+                    color: root.customColor
+                    border.width: 1
+                    border.color: Appearance.colors.colOutlineVariant
+                }
+                StyledText {
+                    text: "#"
+                    color: Appearance.colors.colOnLayer1
+                }
+                TextField {
+                    id: hexField
+                    Layout.fillWidth: true
+                    text: String(root.customColor).slice(1).toUpperCase()
+                    maximumLength: 6
+                    color: Appearance.colors.colOnLayer1
+                    font.family: "monospace"
+                    selectByMouse: true
+                    onTextEdited: {
+                        const v = text.replace(/[^0-9a-fA-F]/g, "");
+                        if (v.length === 6) root.useCustom("#" + v.toLowerCase());
+                    }
+                    Keys.onReturnPressed: { root.customOpen = false; root.saveCustom(); keySink.forceActiveFocus(); }
+                }
+            }
+            StyledText { text: Translation.tr("Hue"); color: Appearance.colors.colSubtext; font.pixelSize: Appearance.font.pixelSize.smaller }
+            Trilha {
+                valor: customCol.h
+                grad: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: "#ff0000" }
+                    GradientStop { position: 0.17; color: "#ffff00" }
+                    GradientStop { position: 0.33; color: "#00ff00" }
+                    GradientStop { position: 0.5; color: "#00ffff" }
+                    GradientStop { position: 0.67; color: "#0000ff" }
+                    GradientStop { position: 0.83; color: "#ff00ff" }
+                    GradientStop { position: 1; color: "#ff0000" }
+                }
+                onMudou: (v) => root.useCustom(Qt.hsla(v, Math.max(0.05, customCol.sat), customCol.luz, 1))
+            }
+            StyledText { text: Translation.tr("Saturation"); color: Appearance.colors.colSubtext; font.pixelSize: Appearance.font.pixelSize.smaller }
+            Trilha {
+                valor: customCol.sat
+                grad: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: Qt.hsla(customCol.h, 0, customCol.luz, 1) }
+                    GradientStop { position: 1; color: Qt.hsla(customCol.h, 1, customCol.luz, 1) }
+                }
+                onMudou: (v) => root.useCustom(Qt.hsla(customCol.h, v, customCol.luz, 1))
+            }
+            StyledText { text: Translation.tr("Lightness"); color: Appearance.colors.colSubtext; font.pixelSize: Appearance.font.pixelSize.smaller }
+            Trilha {
+                valor: customCol.luz
+                grad: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: "#000000" }
+                    GradientStop { position: 0.5; color: Qt.hsla(customCol.h, customCol.sat, 0.5, 1) }
+                    GradientStop { position: 1; color: "#ffffff" }
+                }
+                onMudou: (v) => root.useCustom(Qt.hsla(customCol.h, customCol.sat, v, 1))
+            }
+        }
     }
 
     ColumnLayout {
@@ -362,9 +500,38 @@ PanelWindow {
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.strokeColor = swatch.modelData
+                            onClicked: { root.strokeColor = swatch.modelData; root.customOpen = false; }
                         }
                     }
+                }
+
+                // Cor personalizada: mostra a cor guardada com um ícone de paleta; abre/fecha o painel
+                Rectangle {
+                    id: customSwatch
+                    Layout.alignment: Qt.AlignVCenter
+                    implicitWidth: 26
+                    implicitHeight: 26
+                    radius: Appearance.rounding.full
+                    color: root.customColor
+                    readonly property bool ativa: root.strokeColor == root.customColor
+                    border.width: ativa || root.customOpen ? 3 : 1
+                    border.color: ativa || root.customOpen ? Appearance.colors.colOnLayer1 : Appearance.colors.colOutlineVariant
+                    MaterialSymbol {
+                        anchors.centerIn: parent
+                        text: "palette"
+                        iconSize: 15
+                        color: root.customColor.hslLightness > 0.6 ? "#000000" : "#ffffff"
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.strokeColor = root.customColor;
+                            root.customOpen = !root.customOpen;
+                            if (!root.customOpen) root.saveCustom();
+                        }
+                    }
+                    StyledToolTip { text: Translation.tr("Custom color") }
                 }
 
                 // Divider
@@ -463,6 +630,22 @@ PanelWindow {
                 Quickshell.execDetached(["/usr/bin/notify-send", "Edit failed", "Could not write temp file", "-a", "Screenshot", "-t", "3000"]);
                 return;
             }
+            // LowPan Shells: aberto pela prévia → grava por cima do arquivo dela (temporário ou já salvo), copia para
+            // a área de transferência e a prévia volta com a versão anotada (Salvar/Salvar como continuam lá).
+            const alvo = GlobalStates.annotationEditorTarget;
+            if (alvo.length > 0) {
+                if (!result.saveToFile(alvo)) {
+                    Quickshell.execDetached(["/usr/bin/notify-send", "Edit failed", "Could not write " + alvo, "-a", "Screenshot", "-t", "3000"]);
+                    return;
+                }
+                const copia = Quickshell.shellPath("scripts/clipboard-copy.sh");
+                Quickshell.execDetached(["/usr/bin/bash", "-c", '"$1" < "$2"', "copiar", copia, alvo]);
+                cleanupProc.startDetached();
+                const tela = GlobalStates.annotationEditorScreenName;
+                root.close();
+                GlobalStates.showCapturePreview(alvo, tela);
+                return;
+            }
             // Let cp/wl-copy read the temp file before cleanup.
             cleanupProc.startDetached();
             saveProc.startDetached();
@@ -519,6 +702,9 @@ PanelWindow {
             _fmt='${StringUtils.shellSingleQuoteEscape(Config.options?.regionSelector?.screenshotNameFormat ?? "ss-%Y%m%d-%H%M%S")}';
             mkdir -p "$_dir" || { echo "mkdir failed: $_dir" >&2; exit 1; };
             _ss="$_dir/$(date +"$_fmt").png";
+            # LowPan Shells: aberto pela prévia da captura → grava por cima da própria captura
+            _alvo='${StringUtils.shellSingleQuoteEscape(GlobalStates.annotationEditorTarget)}';
+            [ -n "$_alvo" ] && _ss="$_alvo";
             if ! cp '${root._outPath}' "$_ss"; then
                 echo "cp failed: ${root._outPath} -> $_ss" >&2;
                 /usr/bin/notify-send "Edit failed" "Could not copy to screenshots folder" -a "Screenshot" -i camera-photo -t 4000;

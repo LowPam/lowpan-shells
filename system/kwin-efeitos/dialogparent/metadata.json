@@ -1,0 +1,26 @@
+{
+    "KPackageStructure": "KWin/Effect",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Rivo Laks, Martin Gräßlin"
+            },
+            {
+                "Name": "LowPan Shells (correção)"
+            }
+        ],
+        "Category": "Focus",
+        "Description": "Darkens the parent window of the currently active dialog",
+        "Description[pt_BR]": "Escurece a janela de origem da caixa de diálogo ativa no momento",
+        "EnabledByDefault": true,
+        "Icon": "preferences-system-windows-effect-dialog-parent",
+        "Id": "dialogparent",
+        "License": "GPL",
+        "Name": "Dialog Parent",
+        "Name[pt_BR]": "Diálogo de origem",
+        "Version": "6.8-lowpan1"
+    },
+    "X-KDE-Ordering": 70,
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js"
+}

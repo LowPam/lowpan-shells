@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""LowPan Shells — compactar e extrair com progresso, pausa e cancelamento (2026-11-29).
+
+Python puro (zipfile/tarfile), num processo à parte: o menu do Nautilus só dispara e a tarefa continua se ele fechar.
+O progresso vai pelo protocolo de tarefas do KDE (org.kde.JobViewServerV2 + org.kde.JobViewV3, o mesmo das cópias do
+Dolphin): no LowPan
+quem recebe é o lowpan-tarefas (ilha), no Plasma o próprio plasmashell. Pausar/continuar/cancelar chegam pelos sinais
+desse protocolo. Sem servidor, segue sem mostrar nada (ou no terminal, com --texto).
+
+Uso:
+  lowpan-compactar compactar [--formato zip|tar.gz] [--texto] ITEM...   cria o arquivo na pasta do 1º item
+  lowpan-compactar extrair [--destino PASTA] [--texto] ARQUIVO...        extrai na pasta de cada arquivo (ou na PASTA)
+No --texto: Ctrl+C cancela, `kill -USR1 <pid>` pausa/continua.
+
+Regras: nunca sobrescreve (nome ocupado → "Lena (2).zip"); escreve num temporário oculto na mesma pasta e só renomeia
+no fim (cancelar ou erro apaga o temporário); extração com uma subpasta quando o arquivo tem vários itens soltos na
+raiz (como o Ark) e sem nada fora do destino (caminhos absolutos/"..", filtro "data" do tarfile).
+Saída: 0 = feito, 1 = erro, 2 = cancelado.
+"""
+import os
+import shutil
+import signal
+import stat
+import sys
+import tarfile
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+# gi importado aqui, uma vez, na thread principal: importado dentro da thread de trabalho ao mesmo tempo que a principal
+# importava o GLib, falhava em silêncio e o progresso nunca era anunciado (teste de 2026-11-29)
+try:
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+except (ImportError, ValueError):
+    Gio = GLib = None
+
+PEDACO = 1 << 20          # 1 MiB por leitura
+INTERVALO = 0.25          # atualizações de progresso por segundo: no máximo 4
+
+FORMATOS = {"zip": ".zip", "tar.gz": ".tar.gz"}
+EXT_TAR = (".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst", ".tzst", ".tar")
+
+
+def _t(en, pt):
+    lang = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+    return pt if lang.startswith("pt") else en
+
+
+def tamanho_legivel(n):
+    for un in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or un == "TB":
+            break
+        n /= 1024
+    texto = f"{n:.0f} {un}" if un == "B" else f"{n:.1f} {un}"
+    return texto.replace(".", ",") if _t(False, True) else texto
+
+
+class Cancelado(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- controle (pausar/continuar/cancelar)
+class Controle:
+    def __init__(self):
+        self._livre = threading.Event()
+        self._livre.set()
+        self.cancelado = False
+        self.ao_mudar = None          # chamado com (pausado: bool)
+
+    @property
+    def pausado(self):
+        return not self._livre.is_set()
+
+    def pausar(self):
+        if not self.pausado:
+            self._livre.clear()
+            self.ao_mudar and self.ao_mudar(True)
+
+    def continuar(self):
+        if self.pausado:
+            self._livre.set()
+            self.ao_mudar and self.ao_mudar(False)
+
+    def alternar(self):
+        self.continuar() if self.pausado else self.pausar()
+
+    def cancelar(self):
+        self.cancelado = True
+        self._livre.set()
+
+    def ponto(self):
+        """Chamado entre pedaços: espera enquanto pausado, sai se cancelado."""
+        self._livre.wait()
+        if self.cancelado:
+            raise Cancelado()
+
+
+# ---------------------------------------------------------------- aviso de progresso (protocolo de tarefas do KDE)
+class Aviso:
+    """Cliente do org.kde.JobViewServerV2 / JobViewV3 (Plasma 6.8 e KF6; a V2 só tem os métodos set*). Sem servidor (ou
+    sem gi), não faz nada."""
+    CAP_CANCELAR, CAP_PAUSAR = 1, 2
+
+    def __init__(self, controle, titulo, icone, texto=False):
+        self.controle, self.titulo, self.icone, self.texto = controle, titulo, icone, texto
+        self.total = 0
+        self.feito = 0
+        self.inicio = time.monotonic()
+        self._ultimo = 0.0
+        self._bus = self._caminho = None
+        self._subs = []
+        self._abrir()
+
+    def _abrir(self):
+        if Gio is None:
+            return
+        self.Gio, self.GLib = Gio, GLib
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            dicas = {"transient": GLib.Variant("b", False)}
+            r = bus.call_sync("org.kde.JobViewServer", "/JobViewServer", "org.kde.JobViewServerV2", "requestView",
+                              GLib.Variant("(sia{sv})", ("org.gnome.Nautilus", self.CAP_CANCELAR | self.CAP_PAUSAR, dicas)),
+                              GLib.VariantType("(o)"), Gio.DBusCallFlags.NONE, 3000, None)
+        except Exception as e:
+            if os.environ.get("LOWPAN_DEPURAR"):
+                print(f"lowpan-compactar: sem servidor de tarefas: {e}", file=sys.stderr)
+            return          # sem servidor de tarefas: trabalha calado
+        self._bus, self._caminho = bus, r.unpack()[0]
+        for sinal, acao in (("cancelRequested", self.controle.cancelar), ("suspendRequested", self.controle.pausar),
+                            ("resumeRequested", self.controle.continuar)):
+            self._subs.append(bus.signal_subscribe(None, "org.kde.JobViewV3", sinal, self._caminho, None,
+                                                   Gio.DBusSignalFlags.NONE, lambda *_a, f=acao: f()))
+        self.controle.ao_mudar = lambda p: self._enviar({"suspended": ("b", p)})
+        self._enviar({"title": ("s", self.titulo), "infoMessage": ("s", self.titulo)})
+
+    def _enviar(self, campos):
+        if not self._bus:
+            return
+        try:
+            GLib = self.GLib
+            dic = {k: GLib.Variant(t, v) for k, (t, v) in campos.items()}
+            self._bus.call_sync(self._dono(), self._caminho, "org.kde.JobViewV3", "update",
+                                GLib.Variant("(a{sv})", (dic,)), None, self.Gio.DBusCallFlags.NONE, 2000, None)
+        except Exception:
+            pass
+
+    def _dono(self):
+        return "org.kde.JobViewServer"
+
+    def descrever(self, rotulo, valor):
+        self._enviar({"descriptionLabel1": ("s", rotulo), "descriptionValue1": ("s", valor)})
+
+    def progresso(self, feito, forcar=False):
+        self.feito = feito
+        agora = time.monotonic()
+        if not forcar and agora - self._ultimo < INTERVALO:
+            return
+        self._ultimo = agora
+        pct = int(feito * 100 / self.total) if self.total else 0
+        dt = max(agora - self.inicio, 0.001)
+        vel = int(feito / dt)
+        self._enviar({"processedBytes": ("t", feito), "totalBytes": ("t", self.total),
+                      "percent": ("u", pct), "speed": ("t", vel)})
+        if self.texto:
+            resta = int((self.total - feito) / vel) if vel else 0
+            estado = _t("paused", "pausado") if self.controle.pausado else f"{resta // 60}:{resta % 60:02d}"
+            print(f"\r  {pct:3d}%  {tamanho_legivel(feito)} / {tamanho_legivel(self.total)}  {estado}   ",
+                  end="", file=sys.stderr, flush=True)
+
+    def fim(self, erro="", cancelado=False):
+        if cancelado:
+            self._enviar({"infoMessage": ("s", _t("Cancelled", "Cancelado"))})
+        elif not erro:
+            self.progresso(self.total, forcar=True)
+        if self.texto:
+            print(file=sys.stderr)
+        if not self._bus:
+            return
+        for s in self._subs:
+            self._bus.signal_unsubscribe(s)
+        try:
+            # código: 0 = feito, 1 = cancelado (KJob::KilledJobError), 100 = erro (KJob::UserDefinedError)
+            codigo = 1 if cancelado else 100 if erro else 0
+            self._bus.call_sync(self._dono(), self._caminho, "org.kde.JobViewV3", "terminate",
+                                self.GLib.Variant("(usa{sv})", (codigo, erro, {})), None, self.Gio.DBusCallFlags.NONE,
+                                2000, None)
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- nomes
+def livre(pasta, nome, ext=""):
+    """Nome que não existe: "Lena.zip", "Lena (2).zip", "Lena (3).zip"…"""
+    p = pasta / f"{nome}{ext}"
+    n = 2
+    while p.exists() or p.is_symlink():
+        p = pasta / f"{nome} ({n}){ext}"
+        n += 1
+    return p
+
+
+def base_do_arquivo(nome):
+    """Nome sem a extensão (Lena.tar.gz → Lena, video.mkv → video; ".bashrc" fica)."""
+    baixo = nome.lower()
+    for ext in EXT_TAR + (".zip",):
+        if baixo.endswith(ext) and len(nome) > len(ext):
+            return nome[: -len(ext)]
+    return Path(nome).stem or nome
+
+
+def temporario(pasta, nome):
+    return livre(pasta, f".{nome}.lowpan-parcial")
+
+
+# ---------------------------------------------------------------- compactar
+def itens_de(origens):
+    """(caminho no disco, nome dentro do arquivo, stat) de tudo, pastas incluídas, sem seguir links."""
+    for o in origens:
+        raiz = o.parent
+        yield o, o.relative_to(raiz).as_posix(), o.lstat()
+        if o.is_dir() and not o.is_symlink():
+            for d, pastas, arqs in os.walk(o):
+                pastas.sort()
+                for n in sorted(pastas) + sorted(arqs):
+                    p = Path(d) / n
+                    try:
+                        yield p, p.relative_to(raiz).as_posix(), p.lstat()
+                    except FileNotFoundError:
+                        continue
+
+
+class Leitor:
+    """Arquivo aberto que conta os bytes lidos e respeita pausa/cancelamento."""
+    def __init__(self, f, controle, aviso, base):
+        self.f, self.c, self.a, self.base = f, controle, aviso, base
+
+    def read(self, n=-1):
+        self.c.ponto()
+        dados = self.f.read(PEDACO if n is None or n < 0 or n > PEDACO else n)
+        self.base[0] += len(dados)
+        self.a.progresso(self.base[0])
+        return dados
+
+
+def compactar(origens, formato, controle, texto):
+    origens = [Path(o).absolute() for o in origens]
+    for o in origens:
+        if not (o.exists() or o.is_symlink()):
+            raise FileNotFoundError(str(o))
+    pasta = origens[0].parent
+    if len(origens) == 1:
+        o = origens[0]
+        nome = o.name if o.is_dir() else (base_do_arquivo(o.name) if o.suffix else o.name)
+    else:
+        nome = pasta.name or "Arquivo"
+    destino = livre(pasta, nome, FORMATOS[formato])
+    aviso = Aviso(controle, _t("Compressing", "Compactando") + f" {destino.name}", "package", texto)
+    aviso.descrever(_t("Destination", "Destino"), str(destino))
+    lista = list(itens_de(origens))
+    aviso.total = sum(s.st_size for _p, _n, s in lista if stat.S_ISREG(s.st_mode))
+    tmp = temporario(pasta, destino.name)
+    feito = [0]
+    try:
+        if formato == "zip":
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                for p, n, s in lista:
+                    controle.ponto()
+                    zi = zipfile.ZipInfo(n + ("/" if stat.S_ISDIR(s.st_mode) else ""),
+                                         time.localtime(max(s.st_mtime, 315532800))[:6])
+                    zi.external_attr = (s.st_mode & 0xFFFF) << 16
+                    zi.create_system = 3     # Unix: permissões e links voltam na extração
+                    if stat.S_ISDIR(s.st_mode):
+                        zf.writestr(zi, b"")
+                    elif stat.S_ISLNK(s.st_mode):
+                        zi.compress_type = zipfile.ZIP_STORED
+                        zf.writestr(zi, os.readlink(p).encode())
+                    elif stat.S_ISREG(s.st_mode):
+                        zi.compress_type = zipfile.ZIP_DEFLATED
+                        zi.file_size = s.st_size
+                        with open(p, "rb") as f, zf.open(zi, "w", force_zip64=s.st_size > 0x7FFFFFFF) as out:
+                            ler = Leitor(f, controle, aviso, feito)
+                            while dados := ler.read():
+                                out.write(dados)
+        else:
+            with tarfile.open(tmp, "w:gz", compresslevel=6) as tf:
+                for p, n, s in lista:
+                    controle.ponto()
+                    ti = tf.gettarinfo(str(p), arcname=n)
+                    if ti is None:      # soquete, etc.
+                        continue
+                    if ti.isreg():
+                        with open(p, "rb") as f:
+                            tf.addfile(ti, Leitor(f, controle, aviso, feito))
+                    else:
+                        tf.addfile(ti)
+        controle.ponto()
+        if destino.exists():            # apareceu outro com o mesmo nome enquanto compactava
+            destino = livre(pasta, nome, FORMATOS[formato])
+        os.replace(tmp, destino)
+    except BaseException as e:
+        tmp.unlink(missing_ok=True)
+        aviso.fim("" if isinstance(e, Cancelado) else str(e), isinstance(e, Cancelado))
+        raise
+    aviso.fim()
+    return destino
+
+
+# ---------------------------------------------------------------- extrair
+class Bruto:
+    """Arquivo compactado aberto: o progresso da extração é a posição na leitura dele (uma passada só)."""
+    def __init__(self, f, controle, aviso):
+        self.f, self.c, self.a = f, controle, aviso
+
+    def read(self, n=-1):
+        self.c.ponto()
+        dados = self.f.read(n)
+        self.a.progresso(self.f.tell())
+        return dados
+
+    def readinto(self, b):
+        self.c.ponto()
+        n = self.f.readinto(b)
+        self.a.progresso(self.f.tell())
+        return n
+
+    def __getattr__(self, nome):
+        return getattr(self.f, nome)
+
+
+def _dentro(raiz, nome):
+    alvo = (raiz / nome).resolve()
+    return alvo == raiz or raiz in alvo.parents
+
+
+def extrair_zip(arq, tmp, controle, aviso):
+    # progresso pelos bytes descompactados (o zip lê o índice no fim do arquivo antes: a posição não serve)
+    with zipfile.ZipFile(arq) as zf:
+        aviso.total = sum(zi.file_size for zi in zf.infolist()) or 1
+        feito = 0
+        raiz = tmp.resolve()
+        for zi in zf.infolist():
+            controle.ponto()
+            nome = zi.filename.lstrip("/")
+            if not nome or not _dentro(raiz, nome):
+                continue          # caminho para fora do destino: ignora
+            alvo = tmp / nome
+            modo = (zi.external_attr >> 16) & 0xFFFF if zi.create_system == 3 else 0
+            if zi.is_dir():
+                alvo.mkdir(parents=True, exist_ok=True)
+                continue
+            alvo.parent.mkdir(parents=True, exist_ok=True)
+            if modo and stat.S_ISLNK(modo):
+                destino_link = zf.read(zi).decode(errors="replace")
+                if not os.path.isabs(destino_link) and _dentro(raiz, (Path(nome).parent / destino_link).as_posix()):
+                    alvo.symlink_to(destino_link)
+                feito += zi.file_size
+                continue
+            with zf.open(zi) as f, open(alvo, "wb") as out:
+                while dados := f.read(PEDACO):
+                    controle.ponto()
+                    out.write(dados)
+                    feito += len(dados)
+                    aviso.progresso(feito)
+            if modo and stat.S_IMODE(modo):
+                os.chmod(alvo, stat.S_IMODE(modo) & 0o777)
+            t = time.mktime(zi.date_time + (0, 0, -1))
+            os.utime(alvo, (t, t))
+
+
+def extrair_tar(arq, tmp, controle, aviso):
+    with open(arq, "rb") as bruto, tarfile.open(fileobj=Bruto(bruto, controle, aviso), mode="r|*") as tf:
+        for m in tf:
+            controle.ponto()
+            try:
+                tf.extract(m, tmp, filter="data")       # sem caminhos para fora, sem dispositivos, sem setuid
+            except (tarfile.FilterError, OSError):
+                continue
+
+
+def extrair(arq, controle, texto, destino_pasta=None):
+    arq = Path(arq).absolute()
+    pasta = Path(destino_pasta).absolute() if destino_pasta else arq.parent
+    base = base_do_arquivo(arq.name)
+    aviso = Aviso(controle, _t("Extracting", "Extraindo") + f" {arq.name}", "archive-extract", texto)
+    aviso.total = arq.stat().st_size or 1      # tar: posição na leitura do arquivo; zip troca pelo total descompactado
+    aviso.descrever(_t("Source", "Origem"), str(arq))
+    tmp = temporario(pasta, base)
+    tmp.mkdir()
+    try:
+        if zipfile.is_zipfile(arq):
+            extrair_zip(arq, tmp, controle, aviso)
+        elif arq.name.lower().endswith(EXT_TAR) or tarfile.is_tarfile(arq):
+            extrair_tar(arq, tmp, controle, aviso)
+        else:
+            raise ValueError(_t("unsupported archive format", "formato de arquivo compactado não suportado"))
+        controle.ponto()
+        soltos = list(tmp.iterdir())
+        if len(soltos) == 1:
+            # um item só na raiz: ele vai direto para a pasta (nome livre; arquivo com o "(2)" antes da extensão —
+            # "video (2).mkv", não "video.mkv (2)", que perdia o tipo; visto na VM, 2026-11-29)
+            item = soltos[0]
+            if item.is_dir():
+                destino = livre(pasta, item.name)
+            else:
+                ext = item.name[len(base_do_arquivo(item.name)):]
+                destino = livre(pasta, item.name[: len(item.name) - len(ext)] if ext else item.name, ext)
+            os.rename(item, destino)
+            tmp.rmdir()
+        else:
+            destino = livre(pasta, base)
+            os.rename(tmp, destino)
+    except BaseException as e:
+        shutil.rmtree(tmp, ignore_errors=True)
+        aviso.fim("" if isinstance(e, Cancelado) else str(e), isinstance(e, Cancelado))
+        raise
+    aviso.fim()
+    return destino
+
+
+# ---------------------------------------------------------------- linha de comando
+def main(argv):
+    if len(argv) < 2 or argv[0] not in ("compactar", "extrair"):
+        print(__doc__.split("Uso:")[1].split("No --texto")[0].rstrip(), file=sys.stderr)
+        return 1
+    acao, resto = argv[0], argv[1:]
+    texto = "--texto" in resto
+    formato = "zip"
+    destino_pasta = None
+    itens = []
+    i = 0
+    while i < len(resto):
+        a = resto[i]
+        if a == "--texto":
+            pass
+        elif a == "--formato" and i + 1 < len(resto):
+            formato = resto[i + 1]
+            i += 1
+        elif a == "--destino" and i + 1 < len(resto):
+            destino_pasta = resto[i + 1]
+            i += 1
+        else:
+            itens.append(a)
+        i += 1
+    if formato not in FORMATOS or not itens:
+        print(_t("format: zip or tar.gz; at least one item", "formato: zip ou tar.gz; pelo menos um item"), file=sys.stderr)
+        return 1
+
+    controle = Controle()
+    signal.signal(signal.SIGINT, lambda *_: controle.cancelar())
+    signal.signal(signal.SIGTERM, lambda *_: controle.cancelar())
+    signal.signal(signal.SIGUSR1, lambda *_: controle.alternar())
+
+    resultado = {"rc": 0}
+
+    def trabalhar():
+        try:
+            if acao == "compactar":
+                feitos = [compactar(itens, formato, controle, texto)]
+            else:
+                if destino_pasta and not os.path.isdir(destino_pasta):
+                    raise NotADirectoryError(destino_pasta)
+                feitos = [extrair(a, controle, texto, destino_pasta) for a in itens]
+            if texto:
+                for f in feitos:
+                    print(f, flush=True)
+        except Cancelado:
+            resultado["rc"] = 2
+            texto and print(_t("cancelled", "cancelado"), file=sys.stderr)
+        except Exception as e:
+            resultado["rc"] = 1
+            print(f"lowpan-compactar: {e}", file=sys.stderr)
+
+    # o trabalho numa thread; a principal fica livre para os sinais do D-Bus (pausar/cancelar pela ilha)
+    t = threading.Thread(target=trabalhar, daemon=True)
+    t.start()
+    if GLib is not None:
+        laco = GLib.MainLoop()
+        def vigiar():
+            if t.is_alive():
+                return True
+            laco.quit()
+            return False
+        GLib.timeout_add(100, vigiar)
+        laco.run()
+    else:
+        while t.is_alive():
+            t.join(0.2)
+    t.join()
+    return resultado["rc"]
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

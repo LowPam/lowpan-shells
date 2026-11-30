@@ -17,6 +17,16 @@ a_cmd "$(t "LowPan fonts (Roboto Flex, Readex Pro, Gabarito, Space Grotesk, Oxan
     "[ \"\$(readlink '$_fo')\" = '$PROJETO/system/fonts' ] && fc-list : file | grep -F '$_fo/' >/dev/null" \
     "mkdir -p '$DATA/fonts' && ln -sfn '$PROJETO/system/fonts' '$_fo' && fc-cache '$DATA/fonts'" \
     "rm -f '$_fo' && { fc-cache '$DATA/fonts' 2>/dev/null || true; }"
+# fontes que a distro não empacota (Fedora: Nerd Fonts e Material Symbols; §23 F2) — no Arch vêm dos pacotes ttf-*.
+# fc-cache -f: o link é criado no mesmo segundo do de cima, e o fontconfig compara a hora da pasta com precisão de
+# segundos — o cache parecia válido e a pasta nova ficava de fora (ícones como texto na 1ª instalação, F7 2026-11-28)
+if pkg_fontes_do_projeto; then
+    _fd="$DATA/fonts/lowpan-shells-distro"
+    a_cmd "$(t "fonts your distribution does not package (Material Symbols, JetBrainsMono Nerd, MesloLGS Nerd)" "fontes que a distro não empacota (Material Symbols, JetBrainsMono Nerd, MesloLGS Nerd)")" \
+        "[ \"\$(readlink '$_fd')\" = '$PROJETO/system/fonts-distro' ] && fc-list : file | grep -F '$_fd/' >/dev/null" \
+        "mkdir -p '$DATA/fonts' && ln -sfn '$PROJETO/system/fonts-distro' '$_fd' && fc-cache -f '$DATA/fonts'" \
+        "rm -f '$_fd' && { fc-cache '$DATA/fonts' 2>/dev/null || true; }"
+fi
 # Sem --notify (2026-11-22): o plasmashell que ainda roda recarregava os ícones na hora e caía (duas threads montando o
 # KIconTheme juntas → malloc abort; notebook do dono). O tema é do LowPan: vale quando ele sobe / no próximo login.
 # Tema de ícones LowPan (4ª rodada do teste: não vinha). Vai no projeto (system/icons, base McMojave-circle-light) e

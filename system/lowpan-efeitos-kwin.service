@@ -6,7 +6,7 @@ After=plasma-workspace.target
 
 [Service]
 Type=simple
-# --esperar: aguarda o pacman soltar o banco (o .path dispara no meio da atualização).
+# --esperar: aguarda o gerenciador de pacotes soltar o banco (o .path dispara no meio da atualização).
 ExecStart=%h/.local/bin/lowpan-efeitos-kwin --esperar
 
 [Install]

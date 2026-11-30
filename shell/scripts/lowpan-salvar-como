@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""LowPan Shells — "Salvar como…" pelo portal do sistema (xdg-desktop-portal FileChooser.SaveFile, 2026-11-29).
+
+No KDE abre o diálogo do Plasma (o mesmo nos dois ambientes e nas duas distros), sem depender de kdialog/zenity.
+
+    lowpan-salvar-como NOME_SUGERIDO PASTA_INICIAL [TÍTULO]
+
+Imprime o caminho escolhido (sai 0); cancelado ou erro: não imprime nada e sai 1.
+"""
+import os
+import sys
+import urllib.parse
+
+import dbus
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+
+def main():
+    if len(sys.argv) < 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    nome, pasta = sys.argv[1], sys.argv[2]
+    titulo = sys.argv[3] if len(sys.argv) > 3 else "Salvar captura"
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    portal = bus.get_object("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop")
+    chooser = dbus.Interface(portal, "org.freedesktop.portal.FileChooser")
+
+    # o caminho do pedido é previsível (token próprio): assina o sinal ANTES de pedir, para não perder a resposta
+    token = f"lowpan{os.getpid()}"
+    remetente = bus.get_unique_name()[1:].replace(".", "_")
+    caminho_pedido = f"/org/freedesktop/portal/desktop/request/{remetente}/{token}"
+    loop = GLib.MainLoop()
+    resultado = {"uri": None}
+
+    def resposta(codigo, dados):
+        if int(codigo) == 0:
+            uris = dados.get("uris") or []
+            if uris:
+                resultado["uri"] = str(uris[0])
+        loop.quit()
+
+    bus.add_signal_receiver(resposta, signal_name="Response", dbus_interface="org.freedesktop.portal.Request",
+                            path=caminho_pedido)
+    opcoes = {
+        "handle_token": dbus.String(token),
+        "current_name": dbus.String(nome),
+        "modal": dbus.Boolean(True),
+        "filters": dbus.Array([dbus.Struct((dbus.String("PNG"),
+                                            dbus.Array([dbus.Struct((dbus.UInt32(0), dbus.String("*.png")))],
+                                                       signature="(us)")))], signature="(sa(us))"),
+    }
+    if os.path.isdir(pasta):
+        opcoes["current_folder"] = dbus.ByteArray(os.fsencode(pasta) + b"\0")
+    try:
+        chooser.SaveFile("", titulo, dbus.Dictionary(opcoes, signature="sv"))
+    except dbus.DBusException as e:
+        print(f"lowpan-salvar-como: {e}", file=sys.stderr)
+        return 1
+    loop.run()
+    uri = resultado["uri"]
+    if not uri or not uri.startswith("file://"):
+        return 1
+    caminho = urllib.parse.unquote(uri[len("file://"):])
+    if not caminho.lower().endswith(".png"):
+        caminho += ".png"
+    print(caminho)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,15 @@
+[Unit]
+Description=LowPan Shells — progresso de tarefas (cópias, compactação) na ilha
+Documentation=https://github.com/LowPam/lowpan-shells
+# Sobe e desce junto com o shell: na troca para o Plasma o plasmashell precisa do nome org.kde.JobViewServer
+PartOf=lowpan-shells.service
+After=lowpan-shells.service
+
+[Service]
+ExecCondition="%h/.config/quickshell/lowpan-shells/../system/lowpan-sessao-e" iris
+ExecStart="%h/.config/quickshell/lowpan-shells/../system/lowpan-tarefas"
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=lowpan-shells.service

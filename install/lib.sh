@@ -7,6 +7,8 @@
 # shellcheck shell=bash
 
 PROJETO="${PROJETO:?}"
+# shellcheck source=distro/comum.sh
+source "$PROJETO/install/distro/comum.sh"   # pkg_*: pacman/dnf (§23 F1)
 ESTADO="${XDG_STATE_HOME:-$HOME/.local/state}/lowpan-shells/install"
 MANIFESTO="$ESTADO/manifesto.tsv"
 RESPOSTAS="$ESTADO/respostas.env"
@@ -15,7 +17,7 @@ DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 UNITS="$CFG/systemd/user"
 BIN="$HOME/.local/bin"
 MODO="${MODO:-plano}"
-SEM_SISTEMA="${SEM_SISTEMA:-0}"   # 1 = testes numa HOME falsa: sem pacman, sudo, systemctl, D-Bus
+SEM_SISTEMA="${SEM_SISTEMA:-0}"   # 1 = testes numa HOME falsa: sem gerenciador de pacotes, sudo, systemctl, D-Bus
 RAIZ_SISTEMA="${RAIZ_SISTEMA:-}"  # com --sem-sistema: greeter e Kvantum rodam com --raiz nesta pasta, pacotes só listados
 N_SUDO=0                          # passos pendentes que pedem sudo (o instalar pede a senha uma vez antes)
 MODULO="?"
@@ -23,6 +25,9 @@ N_OK=0; N_VAI=0; N_PULA=0; N_AVISO=0; N_FEITO=0; N_ERRO=0
 BACKUP_DIR=""
 
 case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in pt*) LP_PT=1 ;; *) LP_PT=0 ;; esac
+# na tela, a captura "inir" (valor gravado no config.json, herdado do iNiR) aparece como LowPan (2026-11-29)
+nome_captura() { case "$1" in inir) printf LowPan ;; spectacle) printf Spectacle ;; *) printf '%s' "$1" ;; esac; }
+valor_exibido() { local v="$1"; if [[ "$v" == CAPTURA && "${!v:-}" == inir ]]; then printf lowpan; else printf '%s' "${!v:-—}"; fi; }
 t() { if [[ $LP_PT == 1 ]]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
 
 # ---------------------------------------------------------------- aparência (2026-11-22: interface "moderna")
@@ -80,7 +85,7 @@ titulo() {
 cabecalho() {
     local modo="$1" sis kv
     sis="$(. /etc/os-release 2>/dev/null; echo "${NAME:-Linux}")"
-    kv="$(pacman -Q kwin 2>/dev/null | awk '{print $2}' || true)"; kv="${kv%%-*}"; kv="${kv#*:}"
+    kv="$(pkg_versao kwin)"
     local l1="LowPan Shells" l2 linha
     l2="$sis · KWin ${kv:-?} · $(id -un)"
     linha="$(repete ─ $((LARG - 4)))"
@@ -101,7 +106,7 @@ st_erro()  { N_ERRO=$((N_ERRO + 1)); _st "$C_ERRO" "✗" "$C_ERRO" "$*" >&2; }
 # rodar_longo "rótulo" — roda o comando (resto dos argumentos, via eval) com a saída no registro e, na tela, uma linha
 # que gira com o tempo decorrido; ao terminar a linha é apagada (quem chamou mostra o ✓/✗). Na falha mostra as
 # últimas linhas do registro. Sem terminal: só roda, com a saída no registro. stdin do /dev/null: nada pode esperar
-# resposta escondido (pacman/yay/makepkg vão com --noconfirm; o sudo já foi autorizado antes).
+# resposta escondido (pacman/yay/makepkg/dnf vão com --noconfirm/-y; o sudo já foi autorizado antes).
 REGISTRO=""
 abrir_registro() {   # sem $(…): o nome tem de ficar na variável global (um registro por execução)
     [[ -n "$REGISTRO" ]] || { mkdir -p "$ESTADO/registros"; REGISTRO="$ESTADO/registros/$CMD-$(date +%Y%m%d-%H%M%S).txt"; }
@@ -118,7 +123,7 @@ rodar_longo() {
     local quadros=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏) ini=$SECONDS gira="" rc=0
     # a linha não pode passar da largura do terminal: quebrada em duas, o \r só volta ao começo da 2ª e o texto se
     # empilha (VM, 2026-11-22: "tela de login do LowPan (greetd; vale no…" repetido)
-    local cols; cols="$(stty size < /dev/tty 2>/dev/null | awk '{print $2}' || true)"; cols="${cols:-80}"
+    local cols; cols="$(stty size 2>/dev/null < /dev/tty | awk '{print $2}' || true)"; cols="${cols:-80}"
     local cabe=$(( cols - 14 )); (( cabe < 20 )) && cabe=20
     (( ${#rotulo} > cabe )) && rotulo="${rotulo:0:cabe-1}…"
     if [[ -n "$tela" ]]; then (   i=0
@@ -304,7 +309,7 @@ a_unit() {
 a_cmd() {
     local desc="$1" verif_cmd="$2" aplicar="$3" desfazer="${4:-}"; shift 4 2>/dev/null || shift $#
     if verif "$verif_cmd"; then st_ok "$desc"; return; fi
-    if [[ "$MODO" == plano ]]; then st_vai "$desc"; [[ "$aplicar" == *"sudo "* || "$aplicar" == *"makepkg -si"* ]] && N_SUDO=$((N_SUDO + 1)); return 0; fi
+    if [[ "$MODO" == plano ]]; then st_vai "$desc"; [[ "$aplicar" == *"sudo "* || "$aplicar" == *"pkg_compilar "* ]] && N_SUDO=$((N_SUDO + 1)); return 0; fi
     local f bk guardados=""
     for f in "$@"; do
         bk="$(backup "$f")"; guardados+="${guardados:+|}$f=>${bk:-(novo)}"
@@ -326,42 +331,42 @@ a_cmd_sis() {
     a_cmd "$@"
 }
 
-# a_pacotes rotulo pacote… — confere com pacman -T; no instalar usa sudo pacman (ou o helper do AUR)
+# a_pacotes rotulo pacote… — confere com pkg_faltam; no instalar usa o gerenciador da distro (ou o helper do AUR)
 a_pacotes() {
     local rotulo="$1"; shift
     [[ $# -gt 0 ]] || return 0
-    local faltam; faltam="$(pacman -T "$@" 2>/dev/null | tr '\n' ' ' || true)"
+    local faltam; faltam="$(pkg_faltam "$@")"
     if [[ -z "${faltam// /}" ]]; then st_ok "$rotulo ($#)"; return; fi
     if [[ "$MODO" == plano ]]; then st_vai "$(t "install" "instalar") $rotulo: $faltam"; N_SUDO=$((N_SUDO + 1)); return; fi
     if [[ "$SEM_SISTEMA" == 1 && -n "$RAIZ_SISTEMA" && "$rotulo" != AUR* ]]; then
-        # simulação: o pacman resolve o que instalaria (com dependências), sem root e sem instalar
+        # simulação: o gerenciador resolve o que instalaria (com dependências), sem root e sem instalar
         # shellcheck disable=SC2086
-        st_feito "[$(t "simulated" "simulado")] $rotulo: $(pacman -S --needed --print --print-format '%n' $faltam 2>&1 | tr '\n' ' ')"; return
+        st_feito "[$(t "simulated" "simulado")] $rotulo: $(pkg_simular $faltam)"; return
     fi
     if [[ "$SEM_SISTEMA" == 1 ]]; then st_pula "$rotulo: $faltam (--sem-sistema)"; return; fi
     local cmd
     if [[ "$rotulo" == AUR* ]]; then
-        cmd="$(command -v yay || command -v paru || true)"
+        # shellcheck disable=SC2086
+        cmd="$(pkg_cmd_extra $faltam)"
         [[ -n "$cmd" ]] || { st_aviso "$(t "no AUR helper (yay/paru): install by hand" "sem helper do AUR (yay/paru): instalar à mão"): $faltam"; return; }
-        # sem perguntas (a saída vai para o registro): o yay também não mostra diffs nem pergunta da limpeza
-        local extra="--noconfirm"; [[ "$cmd" == */yay ]] && extra+=" --answerdiff None --answerclean None --answeredit None"
-        cmd="'$cmd' -S --needed $extra $faltam"
     else
-        cmd="sudo pacman -S --needed --noconfirm $faltam"
+        # shellcheck disable=SC2086
+        cmd="$(pkg_cmd_instalar $faltam)"
     fi
     local ok=1
     rodar_longo "$(t "installing" "instalando") $rotulo: $faltam" "$cmd" || ok=0
     # espelho lento ou fora do ar no meio do download (4ª rodada da VM, 2026-11-22: "Operation too slow" no
-    # fastly.mirror.pkgbuild.com): mais uma tentativa — o que já veio fica no cache e o pacman recomeça do resto
+    # fastly.mirror.pkgbuild.com): mais uma tentativa — o que já veio fica no cache e o gerenciador recomeça do resto
     if (( ! ok )) && [[ "$rotulo" != AUR* ]]; then
         st_aviso "$(t "package download failed; trying once more" "o download dos pacotes falhou; tentando mais uma vez")"
-        rodar_longo "$(t "installing (2nd try)" "instalando (2ª tentativa)") $rotulo: $faltam" "sudo pacman -Syy --noconfirm >/dev/null && $cmd" && ok=1
+        rodar_longo "$(t "installing (2nd try)" "instalando (2ª tentativa)") $rotulo: $faltam" "$(pkg_cmd_banco) && $cmd" && ok=1
     fi
     if (( ! ok )); then
         if [[ "$rotulo" == AUR* ]]; then
             # AUR (fontes, extras): o que falhou vira aviso e a instalação segue — o shell funciona sem eles e um
             # PKGBUILD quebrado lá fora não pode travar tudo (VM limpa, 2026-11-22)
-            local ainda; ainda="$(pacman -T $faltam 2>/dev/null | tr '\n' ' ' || true)"
+            # shellcheck disable=SC2086
+            local ainda; ainda="$(pkg_faltam $faltam)"
             local foram; foram="$(for x in $faltam; do [[ " $ainda " == *" $x "* ]] || printf '%s ' "$x"; done)"
             [[ -n "${foram// /}" ]] && { manifesto pacotes "$foram" ""; st_feito "$rotulo: $foram"; }
             st_aviso "$rotulo — $(t "not installed (see the log above; the rest continues)" "não instalado(s) (ver o registro acima; o resto segue)"): $ainda"
@@ -383,18 +388,8 @@ pacotes_de() {
           if (alvo == "nucleo" ? (rot == "" || rot !~ /^(captura|magic-lamp|login-iris)$/) : rot == alvo) print $1 }' "$arq"
 }
 
-# compilar_pacote DIR — makepkg -si de um PKGBUILD do projeto (extras/…), numa pasta temporária fora do caminho com
-# espaço (o -ffile-prefix-map quebra com espaço no caminho do projeto). O makepkg pede a senha com "sudo -k" (ignora a autorização já
-# dada: na VM o pedido ficou escondido sob a linha que gira e expirou, 2026-11-22); com PACMAN_AUTH=(sudo) numa
-# configuração temporária ele usa a autorização do começo do instalar (sudo_preparar).
-compilar_pacote() {
-    local dir="$1" tmp rc=0; tmp="$(mktemp -d)"
-    cp "$dir"/PKGBUILD "$tmp"/; cp "$dir"/*.patch "$dir"/*.install "$tmp"/ 2>/dev/null || true
-    printf 'source /etc/makepkg.conf\nPACMAN_AUTH=(sudo)\n' > "$tmp/makepkg.conf"
-    ( cd "$tmp" && BUILDDIR="$tmp/build" SRCDEST="$tmp/src" PKGDEST="$tmp" \
-        makepkg --config "$tmp/makepkg.conf" -si --noconfirm --needed ) || rc=$?
-    rm -rf "$tmp"; return $rc
-}
+# compilar_pacote DIR — compila e instala uma receita de extras/ (makepkg no Arch; ver install/distro/)
+compilar_pacote() { pkg_compilar "$@"; }
 
 # ---------------------------------------------------------------- desinstalar (lê o manifesto de trás para frente)
 devolver_guardados() {   # "caminho=>backup|caminho=>(novo)"
@@ -490,8 +485,26 @@ desinstalar() {
     rm -f "$RESPOSTAS"
     [[ "$SEM_SISTEMA" == 1 ]] || { qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true; systemctl --user daemon-reload; kbuildsycoca6 >/dev/null 2>&1 || true; }
     remover_pacotes
+    [[ "$SEM_SISTEMA" == 1 ]] || pkg_depois_remover   # Fedora: COPR/RPM Fusion que o instalador ligou
     limpar_sobras
     return 0
+}
+
+# Põe a regra de janela $1 (grupo do kwinrulesrc) na lista de ordem. O KWin 6.8 usa [General] Order; a chave antiga
+# "rules" (+ count), se aparece, é lida por ele como a lista inteira: gravar só a regra nova nela fez o KWin reescrever
+# o Order só com ela e APAGAR as outras regras (Arch, F9 2026-11-29: a do Yakuake apagou a das Propriedades do
+# Nautilus). Lê o Order (ou o rules legado) e grava a lista completa; mantém o rules em dia só se ele já existe.
+regra_na_ordem() {
+    local f=kwinrulesrc o
+    o="$(kreadconfig6 --file $f --group General --key Order)"
+    [[ -n "$o" ]] || o="$(kreadconfig6 --file $f --group General --key rules)"
+    case ",$o," in *",$1,"*) return 0 ;; esac
+    o="${o:+$o,}$1"
+    kwriteconfig6 --file $f --group General --key Order "$o"
+    if [[ -n "$(kreadconfig6 --file $f --group General --key rules)" ]]; then
+        kwriteconfig6 --file $f --group General --key rules "$o"
+        kwriteconfig6 --file $f --group General --key count "$(tr ',' '\n' <<< "$o" | grep -c .)"
+    fi
 }
 
 # Inventário da conta antes da 1ª instalação (caminhos até 5 níveis em ~/.config, ~/.local, ~/.themes, ~/.icons): o
@@ -507,6 +520,19 @@ inventario_antes() {
 }
 _novo() { [[ -e "$HOME/$1" || -L "$HOME/$1" ]] && ! grep -qxF "$1" "$INVENTARIO"; }
 _kapaga() { python3 -I "$PROJETO/install/apagar-chave.py" "$CFG/$1" "$2" "$3"; }
+_tirar_areas_vivas() {
+    local qd ids id n=0
+    qd=$(command -v qdbus6 || command -v qdbus-qt6) || return 0
+    ids=" $(sed -n '/^\[Desktops\]$/,/^\[/{s/^Id_[0-9]*=//p}' "$CFG/kwinrc" 2>/dev/null | tr '\n' ' ')"
+    [[ "$ids" == " " ]] && return 0   # kwinrc sem a lista de áreas: não dá para saber quais são da pessoa
+    while read -r id; do
+        [[ "$ids" == *" $id "* ]] && continue
+        "$qd" org.kde.KWin /VirtualDesktopManager org.kde.KWin.VirtualDesktopManager.removeDesktop "$id" >/dev/null 2>&1 && n=$((n + 1))
+    done < <("$qd" --literal org.kde.KWin /VirtualDesktopManager org.kde.KWin.VirtualDesktopManager.desktops 2>/dev/null \
+             | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+    (( n )) && sleep 1   # o KWin grava o kwinrc ao tirar a área: a limpeza dos [Tiling] vem depois
+    return 0
+}
 # o que os componentes gravam enquanto rodam (fora do manifesto) e o que sobra dos apps que o instalador trouxe
 limpar_sobras() {
     [[ -f "$INVENTARIO" ]] || return 0
@@ -524,13 +550,16 @@ limpar_sobras() {
         fi
         _kapaga kwinrc Plugins "${e}Enabled"; _kapaga kwinrc "Effect-$e" '*'
     done
-    pacman -Q kwin-effects-yet-another-magic-lamp-reloaded-git >/dev/null 2>&1 || _kapaga kwinrc Plugins libkwin4_effect_yetanothermagiclampEnabled
+    pkg_tem kwin-effects-yet-another-magic-lamp-reloaded-git || _kapaga kwinrc Plugins libkwin4_effect_yetanothermagiclampEnabled
     # nosso Rounded Corners removido: a chave dele e o grupo de ajustes saem (o do Plasma, [Round-Corners], é da pessoa)
-    if ! pacman -Q lowpan-kwin-rounded-corners >/dev/null 2>&1; then
+    if ! pkg_tem lowpan-kwin-rounded-corners; then
         _kapaga kwinrc Plugins kwin4_effect_lowpancornersEnabled; _kapaga kwinrc LowPan-Round-Corners '*'
     fi
     [[ "$(kreadconfig6 --file "$CFG/kwinrc" --group Plugins --key magiclampEnabled 2>/dev/null)" == false ]] && _kapaga kwinrc Plugins magiclampEnabled
     [[ "$(kreadconfig6 --file "$CFG/kwinrc" --group Plugins --key squashEnabled 2>/dev/null)" == true ]] && _kapaga kwinrc Plugins squashEnabled
+    # áreas de trabalho que o instalador criou e o desfazer tirou só do kwinrc: o KWin em execução ainda as tem e, ao
+    # fechar a sessão, regravava os [Tiling] delas depois desta limpeza (F8 no Fedora, 2026-11-29). Tira-as do KWin vivo.
+    [[ "$SEM_SISTEMA" == 1 ]] || _tirar_areas_vivas
     # [Tiling][<tela>][<área>] que o próprio KWin grava (editor de tiles do Meta+T) quando o perfil cria áreas de
     # trabalho: só os que estão no layout padrão dele (25/50/25, padding 4) — um layout desenhado pela pessoa fica
     python3 -I - "$CFG/kwinrc" "$INVENTARIO" <<'PY' || true
@@ -571,7 +600,7 @@ PY
     done
     # entradas que não existiam antes da instalação e são do shell, do instalador ou dos apps que ele trouxe
     for r in .config/{atuin,go,gtk-3.0,gtk-4.0,xsettingsd,dconf,libaccounts-glib,illogical-impulse,quickshell,kate,katerc,katevirc,katemetainfos,kitty,fastfetch,starship.toml,nautilus,breezerc,kwinrulesrc,spectaclerc,mpv,yt-dlp,matugen,cava,environment.d,wireplumber} \
-             .local/share/{inir,libkunitconversion,nautilus,kate,org.kde.syntax-highlighting,atuin,lowpan-shells,quickshell} \
+             .local/share/{inir,libkunitconversion,nautilus,nautilus-python,gvfs-metadata,kate,org.kde.syntax-highlighting,atuin,lowpan-shells,quickshell} \
              .local/state/{quickshell,kate,qalculate} .config/qalculate; do
         _novo "$r" || continue
         rm -rf "${HOME:?}/$r"; n=$((n + 1))
@@ -603,25 +632,25 @@ PY
 
 # Pacotes que o install.sh instalou (manifesto: só os que faltavam; os que a máquina já tinha não entram) saem no fim
 # do desinstalar (pedido do dono, 2026-11-22), com as dependências que vieram com eles (-Rns). Ficam só: os que outro
-# programa instalado depois precisa (o pacman recusa; avisados) e o pacote do shell de login da conta (ex.: zsh — sem
+# programa instalado depois precisa (o gerenciador recusa; avisados) e o pacote do shell de login da conta (ex.: zsh — sem
 # ele a conta não entra).
 pacote_para_remover() { PACOTES_INSTALADOS+="$* "; }
 remover_pacotes() {
     local p lista=() fica=() shell_login dono_shell=""
     for p in $PACOTES_INSTALADOS; do
         [[ " ${lista[*]} " == *" $p "* ]] && continue
-        pacman -Q "$p" >/dev/null 2>&1 && lista+=("$p")
-        # makepkg -si instala junto o pacote de depuração dos compilados (kwin-effect-rounded-corners-git-debug)
-        pacman -Q "$p-debug" >/dev/null 2>&1 && lista+=("$p-debug")
+        pkg_tem "$p" && lista+=("$p")
+        # pacotes que a compilação instala junto (Arch: o -debug dos compilados)
+        local c; for c in $(pkg_companheiros "$p"); do pkg_tem "$c" && lista+=("$c"); done
     done
     (( ${#lista[@]} )) || return 0
     shell_login="$(getent passwd "$(id -un)" | cut -d: -f7)"
-    [[ -n "$shell_login" ]] && dono_shell="$(pacman -Qqo "$shell_login" 2>/dev/null || true)"
+    [[ -n "$shell_login" ]] && dono_shell="$(pkg_dono_de "$shell_login")"
     if [[ -n "$dono_shell" && " ${lista[*]} " == *" $dono_shell "* ]]; then
         lista=($(printf '%s\n' "${lista[@]}" | grep -vx "$dono_shell")); fica+=("$dono_shell ($(t "your login shell" "o shell de login da conta"))")
     fi
     titulo "$(t "Packages" "Pacotes")"
-    if [[ "$SEM_SISTEMA" == 1 ]]; then st_pula "pacman -Rns ${lista[*]} (--sem-sistema)"; return 0; fi
+    if [[ "$SEM_SISTEMA" == 1 ]]; then st_pula "$(pkg_cmd_remover "${lista[@]}") (--sem-sistema)"; return 0; fi
     # serviço de sistema de um pacote que ainda está rodando (o greetd: foi ele que abriu esta sessão): sem o arquivo da
     # unit o systemd perde as dependências dela, não a para no desligamento e o reinício trava esperando os processos
     # (3ª rodada da VM, 2026-11-22: "Waiting for process: greetd"). Uma cópia em /run (some no reinício) mantém a parada
@@ -631,30 +660,30 @@ remover_pacotes() {
         while IFS= read -r u; do
             systemctl is-active -q "$(basename "$u")" 2>/dev/null || continue
             sudo cp "$u" /run/systemd/system/ && copiou=1
-        done < <(pacman -Qlq "$p" 2>/dev/null | grep -E '^/usr/lib/systemd/system/[^/]+\.service$' || true)
+        done < <(pkg_arquivos "$p" | grep -E '^/usr/lib/systemd/system/[^/]+\.service$' || true)
     done
-    # em bloco; se o pacman recusar (algum é dependência de outro programa), não é erro: de um em um logo abaixo
-    rodar_longo "$(t "removing" "removendo") ${#lista[@]} $(t "packages" "pacotes")" "sudo pacman -Rns --noconfirm ${lista[*]} || true"
+    # em bloco; se o gerenciador recusar (algum é dependência de outro programa), não é erro: de um em um logo abaixo
+    rodar_longo "$(t "removing" "removendo") ${#lista[@]} $(t "packages" "pacotes")" "$(pkg_cmd_remover "${lista[@]}") || true"
     local sobrou=()
-    for p in "${lista[@]}"; do pacman -Q "$p" >/dev/null 2>&1 && sobrou+=("$p"); done
+    for p in "${lista[@]}"; do pkg_tem "$p" && sobrou+=("$p"); done
     if (( ${#sobrou[@]} )); then
         # várias voltas: um da lista pode depender de outro
         local resto=("${sobrou[@]}") mudou=1 prox
         while (( mudou && ${#resto[@]} )); do
             mudou=0; prox=()
             for p in "${resto[@]}"; do
-                pacman -Q "$p" >/dev/null 2>&1 || { mudou=1; continue; }
-                if sudo pacman -Rns --noconfirm "$p" >> "$REGISTRO" 2>&1; then mudou=1; else prox+=("$p"); fi
+                pkg_tem "$p" || { mudou=1; continue; }
+                if eval "$(pkg_cmd_remover "$p")" >> "$REGISTRO" 2>&1; then mudou=1; else prox+=("$p"); fi
             done
             resto=("${prox[@]}")
         done
         for p in "${resto[@]}"; do
-            fica+=("$p ($(t "needed by" "necessário para"): $(LC_ALL=C pacman -Qi "$p" 2>/dev/null | sed -n 's/^Required By *: *//p' | head -1))")
+            fica+=("$p ($(t "needed by" "necessário para"): $(pkg_quem_precisa "$p"))")
         done
     fi
     (( copiou )) && sudo systemctl daemon-reload
     local foram=()
-    for p in "${lista[@]}"; do pacman -Q "$p" >/dev/null 2>&1 || foram+=("$p"); done
+    for p in "${lista[@]}"; do pkg_tem "$p" || foram+=("$p"); done
     (( ${#foram[@]} )) && st_feito "$(t "removed" "removidos") (${#foram[@]}): ${foram[*]}"
     for p in "${fica[@]}"; do st_aviso "$(t "kept" "mantido"): $p"; done
     return 0
@@ -682,7 +711,7 @@ saude() {
     local e
     for e in kwin4_effect_tv kwin4_effect_lowpancorners; do
         # o nosso Rounded Corners só fica ligado no LowPan (no Plasma vale o da pessoa: lowpan-cantos-ambiente)
-        [[ "$e" == kwin4_effect_lowpancorners ]] && { ! pacman -Q lowpan-kwin-rounded-corners >/dev/null 2>&1 \
+        [[ "$e" == kwin4_effect_lowpancorners ]] && { ! pkg_tem lowpan-kwin-rounded-corners \
             || ! systemctl --user is-active -q lowpan-shells.service \
             || [[ "$(kreadconfig6 --file "$CFG/kwinrc" --group Plugins --key kwin4_effect_lowpancornersEnabled)" == false ]]; } && continue
         if [[ "$(qdbus6 org.kde.KWin /Effects org.kde.kwin.Effects.isEffectLoaded "$e" 2>/dev/null)" == true ]]; then saude_ok "$(t "KWin effect loaded" "efeito do KWin carregado"): $e"
@@ -698,7 +727,7 @@ saude() {
     [[ -z "$falta" ]] && saude_ok "$(t "LowPan fonts" "fontes do LowPan")" || saude_mal "$(t "missing fonts" "fontes faltando"): ${falta%, }"
     # o defeito em si, não a versão: o Mesa 26.3.1 quebrou o OpenGL do GTK4 na máquina do dono (§19.2 linha 53), mas na
     # VM (virgl) o GTK4 com a 26.3 funcionava e o aviso por número de versão enganava (2026-11-22)
-    local mesa gl; mesa="$(pacman -Q mesa 2>/dev/null | awk '{print $2}' || true)"
+    local mesa gl; mesa="$(pkg_versao mesa)"
     gl="$(timeout 15 python3 -I -c 'import gi; gi.require_version("Gtk","4.0"); gi.require_version("Gdk","4.0")
 from gi.repository import Gtk, Gdk
 Gtk.init()
