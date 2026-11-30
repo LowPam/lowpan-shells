@@ -20,4 +20,21 @@ License: GPL-3.0
 
 ------------------------ MAGNA DARK ICONS ------------------------
 
-LowPan Shells: icons-lowpan = McMojave-circle (base) + Magna-Dark-Icons, mixed and adjusted for LowPan.
+------------------------ OTHER SOURCES ------------------------
+
+WhiteSur icon theme — Vince Liuice : https://github.com/vinceliuice/WhiteSur-icon-theme (GPL-3.0)
+  apps/scalable: disk and partition icons (baobab, gparted, filelight, gnome-disks, partitionmanager, kdf, ...)
+kora — bikass : https://github.com/bikass/kora (GPL-3.0)
+  mimes/{16,22,48}/application-pdf.svg
+Breeze icons — KDE : https://github.com/KDE/breeze-icons (LGPL-2.1)
+  categories/symbolic/applications-all-symbolic.svg
+
+Made for LowPan (GPL-3.0, like the project): the symbolic sound and microphone icons (audio-volume-*,
+audio-input-microphone-*, microphone-sensitivity-*, audio devices), the category symbolic icons
+(applications-*-symbolic, waydroid-symbolic), some app symbolic icons and apps/scalable/stremio.svg.
+
+Checked 2026-11-30 by comparing every file with McMojave-circle, Magna-Dark-Icons, WhiteSur, kora, Breeze,
+Numix and Numix-Circle: no Numix icons are included (an old version only inherited Numix-Circle-Light).
+
+LowPan Shells: icons-lowpan = McMojave-circle (base) + Magna-Dark-Icons + the sources above, mixed and adjusted
+for LowPan.
